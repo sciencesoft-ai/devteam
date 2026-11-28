@@ -71,6 +71,7 @@ Everything DevTeam publishes outside its own install comes from the **Side-by-si
 |---|---|---|---|
 | `CLI_NAME` | `devteam` | `kirocrew` | Command on PATH (`~/.local/bin/devteam`), bundle `bin/devteam[.cmd]`, console script, `--version`, CLI usage. No `kirocrew` is published on PATH. Agents get both names in their private `<home>/kirocrew-bin/`. |
 | `DATA_HOME` | `~/.devteam` | `~/.kiro/crew` | Default data home for the gateway, CLI and desktop app. `DEVTEAM_HOME` overrides it. Exported as `KIROCREW_HOME` at startup, so child processes use it too. The legacy `~/.kirocrew` migration is off. |
+| `KIRO_DIR` | `kiro` | (`~/.kiro`) | Where the files upstream keeps in kiro-cli's `~/.kiro` live: a folder of the data home, so DevTeam's agent specs, MCP server registry (`settings/mcp.json`), crewmates, prompts, steering and skills are in `~/.devteam/kiro/` and a fresh install creates no `~/.kiro` (patch `0090`). `KIRO_HOME` still overrides it. Nothing is migrated from an existing `~/.kiro`. |
 | `GATEWAY_PORT` | `5486` | `5476` | Default dashboard and gateway port. `DEVTEAM_PORT` overrides it. Upstream treats 5476 as a lock, so two products must not share it. |
 | `ENV_PREFIX` | `DEVTEAM` | `KIROCREW` | The variables users set: `DEVTEAM_HOME`, `DEVTEAM_PORT`, `DEVTEAM_TELEMETRY_DISABLED`. A `KIROCREW_HOME` or `KIROCREW_PORT` in the user's shell is ignored (patch `0020`). `KIROCREW_TELEMETRY_DISABLED` still turns telemetry off, so an opt-out isn't lost (patch `0030`). |
 | `DEFAULT_AGENT` | `claude` | `kas` | Harness used when `agent.acp_backend` is unset. |
