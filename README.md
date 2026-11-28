@@ -88,12 +88,19 @@ How `DEVTEAM_HOME` / `DEVTEAM_PORT` work: internally the code still reads `KIROC
 
 DevTeam never reads or imports stock Kiro Crew's data: it starts with an empty `~/.devteam`.
 
-**Claude Code is DevTeam's only agent.** KAS (Kiro's agent engine) and the Kiro CLI harness are not offered, and DevTeam never downloads or bundles the KAS engine. Each machine needs:
+**Claude Code is DevTeam's only agent.** KAS (Kiro's agent engine) and the Kiro CLI harness are not offered, and DevTeam never downloads or bundles the KAS engine.
 
-- the Claude Code CLI (`claude`): <https://code.claude.com/docs/en/setup>;
-- Node.js 22 or later, and the ACP adapter DevTeam starts: `npm i -g @agentclientprotocol/claude-agent-acp`.
+The **desktop app** bundles the ACP adapter DevTeam starts (`@agentclientprotocol/claude-agent-acp`, at the version upstream's installers pin in `packaging/acp-adapters/package.json`) together with its own Node runtime, under `resources/backend-dist/acp-adapters/` (patch `0080`, build switch `BUNDLE_ACP_ADAPTERS`, which `scripts/rebrand.sh` turns on while `SELECTABLE_AGENTS` offers `claude`). So a desktop user needs only:
 
-The dashboard's agent panel names whichever of the two is missing. A dedicated DevTeam agent ("DevOps") is planned separately.
+- the Claude Code CLI (`claude`): <https://code.claude.com/docs/en/setup>. The installer's Finish page checks for it.
+
+The build ships Node's own `LICENSE` beside the binary (fetched from the release tag when the build host's Node has none), and the staged folder is sealed read-only for sandboxed agent processes, as upstream does for its bundled KAS engine and kiro-cli.
+
+The bundled adapter is the backend's last choice: an adapter the user installed themselves (`CLAUDE_AGENT_ACP_BIN`, a project `node_modules`, mise, or `npm i -g` on PATH) still wins. The build copies the build host's Node (22 or later; CI uses 24) and installs the adapter without optional dependencies, which leaves out the Agent SDK's ~250 MB native binary; DevTeam points the adapter at the user's `claude` instead. A universal macOS build skips the bundle.
+
+The **pip / `install.sh` install** bundles nothing, so those machines also need Node.js 22 or later and `npm i -g @agentclientprotocol/claude-agent-acp`.
+
+The dashboard's agent panel names whichever part is missing. A dedicated DevTeam agent ("DevOps") is planned separately.
 
 ## User-visible text
 

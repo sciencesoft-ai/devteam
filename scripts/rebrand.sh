@@ -74,3 +74,20 @@ for rel, pattern, new in (
     path.write_text(text, encoding="utf-8", newline="")
 PY
 fi
+
+# A distribution that offers Claude Code ships its ACP adapter, with a Node runtime,
+# in the desktop app (patch 0080), so users need no Node or `npm i -g` of their own.
+# Their own install still wins when they have one; the claude CLI stays theirs.
+if [ -z "${SELECTABLE_AGENTS:-}" ] || [[ " $SELECTABLE_AGENTS " == *" claude "* ]]; then
+  log "Claude offered: desktop app bundles the pinned claude-agent-acp + Node"
+  "$PYTHON" -I - "$WORK_DIR" <<'PY' || die "BUNDLE_ACP_ADAPTERS moved upstream; update scripts/rebrand.sh"
+import re, sys
+from pathlib import Path
+path = Path(sys.argv[1]) / "packaging/build-desktop.sh"
+text = path.read_text(encoding="utf-8")
+text, n = re.subn(r"\$\{BUNDLE_ACP_ADAPTERS:-0\}", lambda _m: "${BUNDLE_ACP_ADAPTERS:-1}", text)
+if n != 1:
+    sys.exit(f"{path}: expected one BUNDLE_ACP_ADAPTERS default, found {n}")
+path.write_text(text, encoding="utf-8", newline="")
+PY
+fi
