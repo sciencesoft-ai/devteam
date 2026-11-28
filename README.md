@@ -73,7 +73,8 @@ Everything DevTeam publishes outside its own install comes from the **Side-by-si
 | `DATA_HOME` | `~/.devteam` | `~/.kiro/crew` | Default data home for the gateway, CLI and desktop app. `DEVTEAM_HOME` overrides it. Exported as `KIROCREW_HOME` at startup, so child processes use it too. The legacy `~/.kirocrew` migration is off. |
 | `GATEWAY_PORT` | `5486` | `5476` | Default dashboard and gateway port. `DEVTEAM_PORT` overrides it. Upstream treats 5476 as a lock, so two products must not share it. |
 | `ENV_PREFIX` | `DEVTEAM` | `KIROCREW` | The variables users set: `DEVTEAM_HOME`, `DEVTEAM_PORT`, `DEVTEAM_TELEMETRY_DISABLED`. A `KIROCREW_HOME` or `KIROCREW_PORT` in the user's shell is ignored (patch `0020`). `KIROCREW_TELEMETRY_DISABLED` still turns telemetry off, so an opt-out isn't lost (patch `0030`). |
-| `DEFAULT_AGENT` | `claude` | `kas` | Harness used when `agent.acp_backend` is unset. An explicit choice is kept. |
+| `DEFAULT_AGENT` | `claude` | `kas` | Harness used when `agent.acp_backend` is unset. |
+| `SELECTABLE_AGENTS` | `claude` | all | The only harnesses users can choose (patch `0070`). Any other stored choice, including a saved agent pinned to one, falls back to the first entry. Without `kas`, the desktop app ships no KAS engine and `install.sh` skips its download. |
 | `URL_SCHEME` | `devteam` | `kirocrew` | Desktop deep links. |
 | `SERVICE_NAME` | `devteam` | `kirocrew` | systemd unit, and the launchd label `dev.<name>.gateway`. |
 | `DESKTOP_PACKAGE_NAME` | `devteam-desktop` | `kirocrew-desktop` | Desktop app data folder (`%APPDATA%\devteam-desktop`, `~/.config/devteam-desktop`) and Linux executable. |
@@ -87,7 +88,12 @@ How `DEVTEAM_HOME` / `DEVTEAM_PORT` work: internally the code still reads `KIROC
 
 DevTeam never reads or imports stock Kiro Crew's data: it starts with an empty `~/.devteam`.
 
-Still shared with stock Kiro Crew: kiro-cli's own `~/.kiro` (agents, settings). It belongs to kiro-cli, and only the Kiro or KAS backends use it.
+**Claude Code is DevTeam's only agent.** KAS (Kiro's agent engine) and the Kiro CLI harness are not offered, and DevTeam never downloads or bundles the KAS engine. Each machine needs:
+
+- the Claude Code CLI (`claude`): <https://code.claude.com/docs/en/setup>;
+- Node.js 22 or later, and the ACP adapter DevTeam starts: `npm i -g @agentclientprotocol/claude-agent-acp`.
+
+The dashboard's agent panel names whichever of the two is missing. A dedicated DevTeam agent ("DevOps") is planned separately.
 
 ## User-visible text
 

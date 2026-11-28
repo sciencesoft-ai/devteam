@@ -14,3 +14,4 @@ Each patch covers one concern, and its commit message says what it changes and w
 | `0040-test-i18n-read-the-product-name-from-the-distributio…` | The dashboard i18n tests read the product name from the distribution module instead of pinning "Kiro Crew" |
 | `0050-branding-draw-the-product-mark-from-its-own-asset` | The product's nav mark reads `product-mark.svg`, so DevTeam can replace it while the Kiro CLI and KAS options keep Kiro's logo |
 | `0060-theme-show-each-theme-in-its-own-colours-by-name-only` | The onboarding theme grid paints each theme's chip in that theme's accent; theme names lose their leading emoji in every picker |
+| `0070-distribution-limit-the-harnesses-a-distribution-offers` | `_distribution.SELECTABLE_ACP_BACKENDS` narrows which harnesses users can choose; its first entry becomes the fallback no policy can remove |

@@ -53,6 +53,7 @@ env_prefix = conf("ENV_PREFIX")
 telemetry = conf("TELEMETRY_ENDPOINT").rstrip("/")
 feedback = conf("FEEDBACK_ENDPOINT").rstrip("/")
 community = os.environ.get("COMMUNITY_URL", "").strip()
+selectable = os.environ.get("SELECTABLE_AGENTS", "").split()
 
 if not re.fullmatch(r"[a-z][a-z0-9-]{1,30}", cli):
     fail(f"CLI_NAME {cli!r}: use lowercase letters, digits and '-'")
@@ -66,6 +67,11 @@ if not port_raw.isdigit() or not 1024 <= int(port_raw) <= 65535:
 port = int(port_raw)
 if agent not in BACKENDS:
     fail(f"DEFAULT_AGENT {agent!r}: one of {', '.join(BACKENDS)}")
+for name in selectable:
+    if name not in BACKENDS:
+        fail(f"SELECTABLE_AGENTS {name!r}: each one of {', '.join(BACKENDS)}")
+if selectable and agent not in selectable:
+    fail(f"DEFAULT_AGENT {agent!r} must be one of SELECTABLE_AGENTS {selectable}")
 if not re.fullmatch(r"[a-z][a-z0-9+.-]*", scheme):
     fail(f"URL_SCHEME {scheme!r} is not a valid URL scheme")
 for name, value in (("SERVICE_NAME", service), ("DESKTOP_PACKAGE_NAME", desktop_pkg)):
@@ -92,6 +98,7 @@ py_values = {
     "ENV_PREFIX": env_prefix,
     "DEFAULT_PORT": port,
     "DEFAULT_ACP_BACKEND": BACKENDS[agent],
+    "SELECTABLE_ACP_BACKENDS": tuple(dict.fromkeys(BACKENDS[a] for a in selectable)),
     "URL_SCHEME": scheme,
     "SERVICE_NAME": service,
     "LAUNCHD_LABEL": f"dev.{service}.gateway",

@@ -53,3 +53,24 @@ EOF
 log "applying value substitutions"
 "$PYTHON" -I "$DEVTEAM_ROOT/scripts/rebrand.py" "$WORK_DIR" <<<"$RULES" \
   || die "rebrand failed (an upstream value moved; update scripts/rebrand.sh)"
+
+# A distribution that does not offer KAS (SELECTABLE_AGENTS) ships no KAS engine in
+# the desktop app and has install.sh skip its download; --kas still opts in.
+if [ -n "${SELECTABLE_AGENTS:-}" ] && [[ " $SELECTABLE_AGENTS " != *" kas "* ]]; then
+  log "KAS not offered: no bundled engine, no install-time download"
+  "$PYTHON" -I - "$WORK_DIR" <<'PY' || die "KAS switches moved upstream; update scripts/rebrand.sh"
+import re, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+for rel, pattern, new in (
+    ("packaging/build-desktop.sh", r"\$\{BUNDLE_KAS:-1\}", "${BUNDLE_KAS:-0}"),
+    ("install.sh", r"(?m)^WITH_KAS=1$", "WITH_KAS=0"),
+):
+    path = root / rel
+    text = path.read_text(encoding="utf-8")
+    text, n = re.subn(pattern, lambda _m: new, text)
+    if n != 1:
+        sys.exit(f"{rel}: expected one match for {pattern!r}, found {n}")
+    path.write_text(text, encoding="utf-8", newline="")
+PY
+fi
