@@ -53,6 +53,12 @@ env_prefix = conf("ENV_PREFIX")
 telemetry = conf("TELEMETRY_ENDPOINT").rstrip("/")
 feedback = conf("FEEDBACK_ENDPOINT").rstrip("/")
 community = os.environ.get("COMMUNITY_URL", "").strip()
+selectable = os.environ.get("SELECTABLE_AGENTS", "").split()
+kiro_dir = os.environ.get("KIRO_DIR", "").strip()
+main_agent_label = os.environ.get("ASSISTANT_NAME", "").strip()
+agent_label_prefix = os.environ.get("AGENT_LABEL_PREFIX", "").strip()
+if agent_label_prefix and not re.fullmatch(r"[a-z][a-z0-9]*", agent_label_prefix):
+    fail(f"AGENT_LABEL_PREFIX {agent_label_prefix!r}: lowercase letters and digits, or empty")
 
 if not re.fullmatch(r"[a-z][a-z0-9-]{1,30}", cli):
     fail(f"CLI_NAME {cli!r}: use lowercase letters, digits and '-'")
@@ -61,11 +67,19 @@ if not data_home.startswith("~/"):
 parts = tuple(p for p in data_home[2:].split("/") if p)
 if not parts or any(p in (".", "..") for p in parts):
     fail(f"DATA_HOME {data_home!r} is not a plain path under ~")
+kiro_parts = tuple(p for p in kiro_dir.split("/") if p)
+if kiro_dir and (kiro_dir.startswith(("/", "~")) or any(p in (".", "..") for p in kiro_parts)):
+    fail(f"KIRO_DIR {kiro_dir!r} must be a plain relative folder of DATA_HOME, or empty")
 if not port_raw.isdigit() or not 1024 <= int(port_raw) <= 65535:
     fail(f"GATEWAY_PORT {port_raw!r} must be 1024-65535")
 port = int(port_raw)
 if agent not in BACKENDS:
     fail(f"DEFAULT_AGENT {agent!r}: one of {', '.join(BACKENDS)}")
+for name in selectable:
+    if name not in BACKENDS:
+        fail(f"SELECTABLE_AGENTS {name!r}: each one of {', '.join(BACKENDS)}")
+if selectable and agent not in selectable:
+    fail(f"DEFAULT_AGENT {agent!r} must be one of SELECTABLE_AGENTS {selectable}")
 if not re.fullmatch(r"[a-z][a-z0-9+.-]*", scheme):
     fail(f"URL_SCHEME {scheme!r} is not a valid URL scheme")
 for name, value in (("SERVICE_NAME", service), ("DESKTOP_PACKAGE_NAME", desktop_pkg)):
@@ -85,6 +99,7 @@ py_values = {
     "PRODUCT_NAME": product,
     "CLI_NAME": cli,
     "DATA_HOME_PARTS": parts,
+    "KIRO_HOME_PARTS": kiro_parts,
     # A name that never exists: DevTeam must never migrate another product's data.
     "LEGACY_HOME_NAME": f".{leaf}-no-legacy-home",
     "RECOVERY_BREADCRUMB_NAME": f".{leaf}.breadcrumb",
@@ -92,6 +107,7 @@ py_values = {
     "ENV_PREFIX": env_prefix,
     "DEFAULT_PORT": port,
     "DEFAULT_ACP_BACKEND": BACKENDS[agent],
+    "SELECTABLE_ACP_BACKENDS": tuple(dict.fromkeys(BACKENDS[a] for a in selectable)),
     "URL_SCHEME": scheme,
     "SERVICE_NAME": service,
     "LAUNCHD_LABEL": f"dev.{service}.gateway",
@@ -154,6 +170,10 @@ def write_ts(path: Path) -> None:
         f"  communityUrl: {js(community)},\n"
         "  /** Prefix of the environment variables users set (<prefix>_TELEMETRY_DISABLED, ...). */\n"
         f"  envPrefix: {js(env_prefix)},\n"
+        "  /** What the dashboard calls the main agent (id `kirocrew`); '' shows the id. Display only. */\n"
+        f"  mainAgentLabel: {js(main_agent_label)},\n"
+        "  /** Shown in place of the `kirocrew` in a built-in role agent's id; '' shows the id. */\n"
+        f"  roleAgentLabelPrefix: {js(agent_label_prefix)},\n"
         "} as const\n",
         encoding="utf-8",
         newline="",
@@ -241,6 +261,7 @@ edit_text(ROOT / "config-baseline.json", "KIROCREW_TELEMETRY_DISABLED", f"{env_p
 edit_text(ROOT / "config-baseline.json", "non-default KIROCREW_HOME", f"non-default {env_prefix}_HOME")
 
 print(f"  identity: {product} | cli {cli} | home ~/{'/'.join(parts)} | port {port} | "
+      f"kiro dir {('~/' + '/'.join(parts + kiro_parts)) if kiro_parts else '~/.kiro'} | "
       f"agent {agent} | scheme {scheme}:// | service {service} | desktop {desktop_pkg} | "
       f"env {env_prefix}_HOME/_PORT/_TELEMETRY_DISABLED |telemetry {telemetry} | feedback {feedback} | "
       f"community {community or '(hidden)'}")

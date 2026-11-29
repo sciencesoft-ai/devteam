@@ -1,0 +1,890 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Serge A. Salamanka" <ssalamanka@scnsoft.com>
+Date: Sat, 28 Nov 2026 21:29:48 +0300
+Subject: [PATCH] feat: stage the pinned Node ACP adapters into the desktop app
+
+BUNDLE_ACP_ADAPTERS=1 makes build-desktop.sh install the adapter
+versions packaging/acp-adapters/package.json pins, with a Node runtime
+and its LICENSE, under backend-dist/acp-adapters/
+(packaging/stage-acp-adapters.sh). The Electron shell exports the root
+as KIROCREW_BUNDLED_ACP_DIR when it shipped with its Node, and the
+shared Node-adapter ladder asks acp.adapter_bundle for [node, entry] as
+its last rung, after every install of the user's own. The Claude backend
+then runs on a machine with no Node and no global npm install; the
+claude CLI stays a user install. Off by default, so upstream builds are
+unchanged.
+
+The root joins the install-root seal beside the bundled KAS engine and
+kiro-cli: the gateway runs its Node unsandboxed, so a sandboxed child
+must not be able to rewrite it.
+
+diff --git a/docs/system-specs/modules/acp-client.md b/docs/system-specs/modules/acp-client.md
+index 3f3c04a25e4bcd70eab73e2d56b67f087d9fbe44..ff550768ab857a60795dfa27956f7bb29b0e92be 100644
+--- a/docs/system-specs/modules/acp-client.md
++++ b/docs/system-specs/modules/acp-client.md
+@@ -1143,7 +1143,7 @@ launch and host-capability table is in
+ need additional detail here:
+ 
+ - `""` (Kiro CLI): `kiro-cli acp --agent-engine v2 --agent <name>` (resolved by `_resolve_kiro_bin`). The engine is pinned, never left to kiro-cli's default, whenever the binary is the pinned install (`pin_kiro_cli`) and its `acp --help` lists `v2` for `--agent-engine` (`kiro_cli.kiro_acp_engine_args`, reusing `kas_relay_help`, cached per binary identity once a probe ran). An older kiro-cli without the flag, and a kiro-cli reached only through `PATH`, get the bare argv: the probe runs outside the sandbox, so it never runs a binary an agent could have planted in a `PATH` directory. Measured with `initialize`: 2.37.1 answers a bare `acp` on v2, 3.0.0 answers it on v3 (the `_meta.kiro.extensionMethods` block) although its help still says "v2 when neither is set", and `--agent-engine v2` gets v2 on both. A stored Kiro CLI pick leaves this launch only once this process confirmed the host's kiro-cli offers its v3 engine (`confirm_kiro_cli_offers_kas`) and while KAS is selectable — the gateway's KAS floor at boot, or a non-gateway spawn entry's `ensure_kiro_cli_kas_verdict` before its first spawn; then config load reads it as `"kas"` and it takes the launch below, because kiro-cli is retiring v2 and this launch's v2 projections (skill-view aliases, the `cli.json` overlay, re-filtered specs) are not read there ([harness-parity](harness-parity.md) H1). Per-session kiro settings are layered in via the workspace overlay `<work_dir>/.kiro/settings/cli.json` (written by `AcpProvider`, not the client): reasoning **effort** (`chat.modelDefaults`) and **MCP Tool Search** (`toolSearch.enabled` + activation thresholds from `agent.tool_search_min_pct` / `tool_search_min_tokens`, gated by `agent.tool_search`, default on) — see providers.md.
+-- `"claude"` (`ACP_BACKEND_CLAUDE`): `claude-agent-acp` (resolved by `_resolve_claude_acp_bin` → `(list[str] | None, str)` (argv plus the augmented PATH actually searched)). Resolution order: `CLAUDE_AGENT_ACP_BIN` env var, then a **project-local copy** (`_resolve_vendored_claude_acp` — `<node_modules>/@agentclientprotocol/claude-agent-acp/dist/index.js` found under the roots `_vendored_acp_roots` returns: the package's optional `_vendor/node_modules` copy and `$KIROCREW_PROJECT_DIR/node_modules`; needs no global npm install or network), then `mise which claude-agent-acp` (respects MISE_DATA_DIR and all mise config), then a direct glob under mise's Node installs dir (`_mise_node_installs_dir` — `<mise-data>/installs/node`, root from `env.mise_data_dir` so MISE_DATA_DIR / XDG_DATA_HOME are honoured), then augmented PATH (`env.augmented_path` — mise shims, `~/.npm-packages/bin`, `~/.volta/bin`, n's `~/n/bin` and `~/.n/bin` (every `env._NODE_MANAGER_DIRS` shim dir, where `npm i -g` under that manager lands), `/opt/homebrew/bin`, plus EVERY per-version manager bin dir via `env.node_all_bin_dirs` (mise/asdf/nvm/fnm, all installed versions — a global npm binary can live under any of them), so a non-login launchd/systemd gateway also finds globally-installed binaries; an operator's `KIROCREW_NODE_BIN_DIR` leads every one of these, so an adapter installed under that Node runs on it ([mcp](../../architecture/mcp.md))). Nothing vendors the adapter into a build; `install.sh` provisions it with `npm install -g @agentclientprotocol/claude-agent-acp`. `_resolve_vendored_claude_acp` is the claude spelling of the ONE project-local check shared by the three Node adapter resolvers (`_vendored_adapter_entry`; codex-acp and pi-acp call it with their own entry and marker): a copy is accepted only when the adapter's dependency marker `@agentclientprotocol/sdk` is reachable the way Node resolves a bare import from the entry script's **real path** (`os.path.realpath`, then `node_modules` directories walked upward from there -- `_node_module_search_dirs`). An ordinary `npm install` satisfies that at the hoisted root; a `file:` / `npm link` install is a symlink whose dependencies sit under the link target's own `node_modules`, which the real-path walk reaches, so a linked adapter is accepted rather than falling through to the global copy on PATH. An entry whose dependency is reachable nowhere is still skipped in favour of the next candidate instead of being spawned and crashed, and the skip is logged once with the entry, the dependency and the real location, so the fall-through is never silent. For scripts under mise installs, returns `[node_binary, script_path]` to bypass `#!/usr/bin/env node` shebang resolution which fails in non-interactive daemon contexts. For standalone binaries, returns `[binary_path]`. Pre-spawn the client writes `<work_dir>/.claude/settings.local.json` with `defaultMode: default` so the adapter routes every tool decision back to Kiro Crew via `session/request_permission`. This makes claude-agent-acp participate in the same approve / trust_reads / trust / yolo protocol as kiro-cli — dashboard, subagents, channel agents, cron, and heartbeat all share the path. Kiro Crew still enforces per-tool security via `HooksConfig.auto_deny_tools` (evaluated by `HookManager.on_tool_call` in `hooks.py`) on every `session/request_permission` event. `CLAUDE_CONFIG_DIR` (an isolated config root, distinct from the project-scope `<work_dir>/.claude/settings.local.json` the client writes itself) is **not** set by this core: the launch tail (`launch.launch`) merges a caller's `extra_env` into the child environment, so an edition can point the adapter's `SettingsManager` and the SDK at a seeded root, but with nothing supplied they read the user's global `~/.claude` — which is a live gate-bypass hazard for inherited `permissions.allow` entries, recorded as a known gap in claude-code-provider.md. The env also carries `CLAUDE_CODE_EXECUTABLE` (claude backend only, set by the Claude adapter's `apply_spawn_env` when unset): the adapter delegates the model turn to `@anthropic-ai/claude-agent-sdk`, which needs a per-platform native Claude binary (~250 MB each) shipped as npm `optionalDependencies` that the website install omits — so the vendored closure does **not** include it and the SDK fails `session/new` with `Claude native binary not found for <platform>`. The SDK does **not** search PATH for `claude` itself (so the host merely having the external agent CLI installed is not enough), and bundling a quarter-GB binary per platform is not viable; instead `_resolve_claude_code_executable` finds an existing `claude` (`CLAUDE_CODE_EXECUTABLE` override → `mise which claude` → augmented PATH incl. `~/.toolbox/bin`, where a managed distribution may ship the external agent CLI) and the adapter forwards it to the SDK as `pathToClaudeCodeExecutable` (no version check). If none is found the var is left unset (with a warning) so the adapter's native-binary error surfaces rather than a guessed bad path; an explicit operator-set value always wins.
++- `"claude"` (`ACP_BACKEND_CLAUDE`): `claude-agent-acp` (resolved by `_resolve_claude_acp_bin` → `(list[str] | None, str)` (argv plus the augmented PATH actually searched)). Resolution order: `CLAUDE_AGENT_ACP_BIN` env var, then a **project-local copy** (`_resolve_vendored_claude_acp` — `<node_modules>/@agentclientprotocol/claude-agent-acp/dist/index.js` found under the roots `_vendored_acp_roots` returns: the package's optional `_vendor/node_modules` copy and `$KIROCREW_PROJECT_DIR/node_modules`; needs no global npm install or network), then `mise which claude-agent-acp` (respects MISE_DATA_DIR and all mise config), then a direct glob under mise's Node installs dir (`_mise_node_installs_dir` — `<mise-data>/installs/node`, root from `env.mise_data_dir` so MISE_DATA_DIR / XDG_DATA_HOME are honoured), then augmented PATH (`env.augmented_path` — mise shims, `~/.npm-packages/bin`, `~/.volta/bin`, n's `~/n/bin` and `~/.n/bin` (every `env._NODE_MANAGER_DIRS` shim dir, where `npm i -g` under that manager lands), `/opt/homebrew/bin`, plus EVERY per-version manager bin dir via `env.node_all_bin_dirs` (mise/asdf/nvm/fnm, all installed versions — a global npm binary can live under any of them), so a non-login launchd/systemd gateway also finds globally-installed binaries; an operator's `KIROCREW_NODE_BIN_DIR` leads every one of these, so an adapter installed under that Node runs on it ([mcp](../../architecture/mcp.md))). Last, after every install of the user's own, the desktop app's staged copy (`acp.adapter_bundle.bundled_adapter_argv`: `$KIROCREW_BUNDLED_ACP_DIR/node_modules/<entry>` run by the Node staged beside it, `node/node.exe` or `node/bin/node`; the Electron shell exports the variable only when the build ran `packaging/stage-acp-adapters.sh` under `BUNDLE_ACP_ADAPTERS=1`, off by default). Otherwise `install.sh` provisions it with `npm install -g @agentclientprotocol/claude-agent-acp`. `_resolve_vendored_claude_acp` is the claude spelling of the ONE project-local check shared by the three Node adapter resolvers (`_vendored_adapter_entry`; codex-acp and pi-acp call it with their own entry and marker): a copy is accepted only when the adapter's dependency marker `@agentclientprotocol/sdk` is reachable the way Node resolves a bare import from the entry script's **real path** (`os.path.realpath`, then `node_modules` directories walked upward from there -- `_node_module_search_dirs`). An ordinary `npm install` satisfies that at the hoisted root; a `file:` / `npm link` install is a symlink whose dependencies sit under the link target's own `node_modules`, which the real-path walk reaches, so a linked adapter is accepted rather than falling through to the global copy on PATH. An entry whose dependency is reachable nowhere is still skipped in favour of the next candidate instead of being spawned and crashed, and the skip is logged once with the entry, the dependency and the real location, so the fall-through is never silent. For scripts under mise installs, returns `[node_binary, script_path]` to bypass `#!/usr/bin/env node` shebang resolution which fails in non-interactive daemon contexts. For standalone binaries, returns `[binary_path]`. Pre-spawn the client writes `<work_dir>/.claude/settings.local.json` with `defaultMode: default` so the adapter routes every tool decision back to Kiro Crew via `session/request_permission`. This makes claude-agent-acp participate in the same approve / trust_reads / trust / yolo protocol as kiro-cli — dashboard, subagents, channel agents, cron, and heartbeat all share the path. Kiro Crew still enforces per-tool security via `HooksConfig.auto_deny_tools` (evaluated by `HookManager.on_tool_call` in `hooks.py`) on every `session/request_permission` event. `CLAUDE_CONFIG_DIR` (an isolated config root, distinct from the project-scope `<work_dir>/.claude/settings.local.json` the client writes itself) is **not** set by this core: the launch tail (`launch.launch`) merges a caller's `extra_env` into the child environment, so an edition can point the adapter's `SettingsManager` and the SDK at a seeded root, but with nothing supplied they read the user's global `~/.claude` — which is a live gate-bypass hazard for inherited `permissions.allow` entries, recorded as a known gap in claude-code-provider.md. The env also carries `CLAUDE_CODE_EXECUTABLE` (claude backend only, set by the Claude adapter's `apply_spawn_env` when unset): the adapter delegates the model turn to `@anthropic-ai/claude-agent-sdk`, which needs a per-platform native Claude binary (~250 MB each) shipped as npm `optionalDependencies` that the website install omits — so the vendored closure does **not** include it and the SDK fails `session/new` with `Claude native binary not found for <platform>`. The SDK does **not** search PATH for `claude` itself (so the host merely having the external agent CLI installed is not enough), and bundling a quarter-GB binary per platform is not viable; instead `_resolve_claude_code_executable` finds an existing `claude` (`CLAUDE_CODE_EXECUTABLE` override → `mise which claude` → augmented PATH incl. `~/.toolbox/bin`, where a managed distribution may ship the external agent CLI) and the adapter forwards it to the SDK as `pathToClaudeCodeExecutable` (no version check). If none is found the var is left unset (with a warning) so the adapter's native-binary error surfaces rather than a guessed bad path; an explicit operator-set value always wins.
+ 
+ When the Claude adapter is not found, the spawn error reports the augmented PATH
+ captured by that resolution attempt. The failed result and its PATH are cached
+diff --git a/docs/system-specs/modules/claude-code-provider.md b/docs/system-specs/modules/claude-code-provider.md
+index 6e2666576e67a21e8f67ae68c7162d2df82f6a90..b015b282de331ac272981c0cbbbce17f863c1e48 100644
+--- a/docs/system-specs/modules/claude-code-provider.md
++++ b/docs/system-specs/modules/claude-code-provider.md
+@@ -49,7 +49,11 @@ plain public build:
+ - `_resolve_claude_acp_bin()` finds the `claude-agent-acp` Node entry script and
+   returns `(argv, searched_path)`; the result is memoized process-wide in
+   `_claude_acp_argv_cache`, so the search runs once and the "not found" message
+-  names exactly the directories that were searched.
++  names exactly the directories that were searched. Its last rung, after every
++  install of the user's own, is the desktop app's staged copy
++  (`acp.adapter_bundle`, `KIROCREW_BUNDLED_ACP_DIR`, built with
++  `BUNDLE_ACP_ADAPTERS=1`): the pinned adapter with its own Node, run as
++  `[node, entry]`, so the app needs no Node or global npm install.
+ - `_resolve_claude_code_executable()` finds the `claude` CLI and the adapter's
+   `apply_spawn_env` exports it as `CLAUDE_CODE_EXECUTABLE` when the caller has not
+   set one. The adapter
+@@ -63,8 +67,9 @@ plain public build:
+   "@agentclientprotocol/claude-agent-acp"`. Nothing on this path is
+   edition-private.
+ 
+-Availability is therefore a property of the operator's machine, not of the build:
+-Claude Code needs **two** locally-installed binaries, the `claude-agent-acp`
++Availability is therefore a property of the operator's machine, not of the build
++(except for a desktop build that staged the adapter, where only the CLI is the
++machine's): Claude Code needs **two** locally-installed binaries, the `claude-agent-acp`
+ adapter and the `claude` CLI. `agent_sdk.backend_install._probe_claude` reports
+ which of the two is absent (`COMPONENT_CLAUDE_ACP_ADAPTER`,
+ `COMPONENT_CLAUDE_CODE_CLI`) plus the command that installs the adapter, so a
+diff --git a/packaging/build-desktop.sh b/packaging/build-desktop.sh
+index f89d82727303ba78650286aa4938a5822fef1ce0..2e4edc6beb865cf1c0684a31d2a5eb928be49eb4 100644
+--- a/packaging/build-desktop.sh
++++ b/packaging/build-desktop.sh
+@@ -9,6 +9,7 @@
+ #   5. Prune caches/tests/unused stdlib to shrink the bundle
+ #   6. (opt-in, BUNDLE_KIRO_CLI=1) Stage a pinned kiro-cli into backend-dist/kiro-cli/
+ #   6b. Stage the pinned KAS engine bundle into backend-dist/kas/
++#   6c. (opt-in, BUNDLE_ACP_ADAPTERS=1) Stage the pinned Node ACP adapters + Node into backend-dist/acp-adapters/
+ #   7. Package the desktop app with electron-builder -> DMG / AppImage / NSIS
+ #
+ # The result is a double-clickable app that embeds the whole Python backend +
+@@ -41,6 +42,7 @@
+ #   SKIP_ELECTRON=1 bash packaging/...         # stop after the backend binary
+ #   BUNDLE_KIRO_CLI=1 bash packaging/...       # also stage a pinned kiro-cli (off by default)
+ #   BUNDLE_KAS=0 bash packaging/...            # ship without the bundled KAS engine
++#   BUNDLE_ACP_ADAPTERS=1 bash packaging/...   # also stage the pinned Node ACP adapters + Node
+ set -euo pipefail
+ 
+ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+@@ -1682,6 +1684,23 @@ else
+   log "BUNDLE_KAS=0: app ships without a bundled KAS engine"
+ fi
+ 
++# --- 3e. Bundled Node ACP adapters --------------------------------------------
++# The adapter versions packaging/acp-adapters/package.json pins, with a Node
++# runtime, under backend-dist/acp-adapters/ (packaging/stage-acp-adapters.sh), so
++# the Claude backend needs no Node or global npm install on the user's machine.
++# The backend ranks it after the user's own installs (acp/adapter_bundle.py).
++if [ "${BUNDLE_ACP_ADAPTERS:-0}" = "1" ]; then
++  if [ "$UNIVERSAL" = "1" ]; then
++    log "BUNDLE_ACP_ADAPTERS=1 is not supported on a universal macOS build; skipping"
++  else
++    log "Staging the pinned Node ACP adapters…"
++    bash "$ROOT/packaging/stage-acp-adapters.sh" "$ROOT" \
++      "$ELECTRON_DIR/backend-dist/kirocrew-backend" "$ELECTRON_DIR/backend-dist/acp-adapters" "$OS"
++  fi
++else
++  log "app ships without bundled Node ACP adapters (BUNDLE_ACP_ADAPTERS=1 stages them)"
++fi
++
+ # --- 4. Package the desktop app with electron-builder -----------------------
+ log "Packaging desktop app (electron-builder, version: $KC_VERSION)…"
+ ( cd "$ELECTRON_DIR"
+diff --git a/packaging/stage-acp-adapters.sh b/packaging/stage-acp-adapters.sh
+new file mode 100644
+index 0000000000000000000000000000000000000000..68329a5d896d34ff63c20baa909f2be1ccafea13
+--- /dev/null
++++ b/packaging/stage-acp-adapters.sh
+@@ -0,0 +1,108 @@
++#!/usr/bin/env bash
++# Stage the pinned Node ACP adapters, with a Node runtime, into the desktop app.
++#
++# Called by packaging/build-desktop.sh when BUNDLE_ACP_ADAPTERS=1, so the Claude
++# backend runs on a machine with no Node and no `npm i -g` of its own. The layout
++# is what the backend reads (src/kiro_crew/acp/adapter_bundle.py) and what the
++# Electron shell checks before exporting KIROCREW_BUNDLED_ACP_DIR
++# (website/electron/gateway-env.js, bundledAcpAdaptersEnvironment):
++#
++#   <dest>/package.json         copy of packaging/acp-adapters/package.json (the pins)
++#   <dest>/node_modules/...     `npm install` of exactly those versions
++#   <dest>/node/node.exe        Windows       | <dest>/node/bin/node   POSIX
++#   <dest>/node/LICENSE         Node's licence for the binary above
++#
++# Each adapter package carries its own licence file inside node_modules.
++#
++# Optional dependencies are omitted: the only one is the Claude Agent SDK's
++# per-platform native `claude` binary (~250 MB), and the backend hands the adapter
++# the user's own `claude` CLI through CLAUDE_CODE_EXECUTABLE instead. Install
++# scripts are not run.
++#
++# The Node runtime is the build host's own (the one CI's setup-node installed), and
++# must be a major version the adapter supports (NODE_MIN_MAJOR). A universal macOS
++# build would need a lipo'd Node and is not supported here.
++#
++#   $1 = repo root   $2 = backend tree (its python reads the staged tree back)
++#   $3 = dest root   $4 = "windows" | "darwin" | "linux"
++set -euo pipefail
++
++ROOT="$1" TREE="$2" DEST="$3" OS_NAME="$4"
++NODE_MIN_MAJOR=22
++PINS="$ROOT/packaging/acp-adapters/package.json"
++
++[ -f "$PINS" ] || { echo "ERROR: $PINS not found" >&2; exit 1; }
++command -v node >/dev/null 2>&1 || { echo "ERROR: node is needed to stage the ACP adapters" >&2; exit 1; }
++command -v npm >/dev/null 2>&1 || { echo "ERROR: npm is needed to stage the ACP adapters" >&2; exit 1; }
++
++node_major="$(node -p 'process.versions.node.split(".")[0]')"
++if [ "$node_major" -lt "$NODE_MIN_MAJOR" ]; then
++  echo "ERROR: build host Node $(node --version) is older than v$NODE_MIN_MAJOR, the adapters' floor" >&2
++  exit 1
++fi
++
++rm -rf "$DEST"
++mkdir -p "$DEST"
++cp "$PINS" "$DEST/package.json"
++( cd "$DEST" && npm install --omit=dev --omit=optional --ignore-scripts \
++    --no-audit --no-fund --no-package-lock --loglevel=error )
++# npm's bin links are never run (the backend spawns node + entry) and are symlinks
++# on POSIX, which the macOS signer refuses.
++rm -rf "$DEST/node_modules/.bin"
++
++node_src="$(node -p 'process.execPath')"
++node_version="$(node -p 'process.version')"
++if [ "$OS_NAME" = "windows" ]; then
++  mkdir -p "$DEST/node"
++  cp "$node_src" "$DEST/node/node.exe"
++  node_dst="$DEST/node/node.exe"
++  license="$(dirname "$node_src")/LICENSE"
++else
++  mkdir -p "$DEST/node/bin"
++  cp "$node_src" "$DEST/node/bin/node"
++  chmod 0755 "$DEST/node/bin/node"
++  node_dst="$DEST/node/bin/node"
++  license="$(dirname "$(dirname "$node_src")")/LICENSE"
++fi
++# Node's licence (MIT, plus the notices of the code it bundles) ships beside the
++# binary. A release tarball carries it next to bin/; the Windows installer does not,
++# so it is then fetched from the exact release tag. No licence, no bundle.
++if [ -f "$license" ]; then
++  cp "$license" "$DEST/node/LICENSE"
++else
++  curl -fsSL --retry 3 "https://raw.githubusercontent.com/nodejs/node/$node_version/LICENSE" \
++    -o "$DEST/node/LICENSE" \
++    || { echo "ERROR: could not find or fetch Node $node_version's LICENSE" >&2; exit 1; }
++fi
++grep -q "Node.js is licensed for use as follows" "$DEST/node/LICENSE" \
++  || { echo "ERROR: $DEST/node/LICENSE is not Node's licence" >&2; exit 1; }
++echo "    node:    $("$node_dst" --version) from $node_src (+ LICENSE)"
++
++# Read the tree back through the backend's own reader: a tree it rejects is a build
++# error here, not a missing backend on the user's first session.
++if [ -x "$TREE/bin/python3.12" ]; then
++  py="$TREE/bin/python3.12"
++elif [ -x "$TREE/python.exe" ]; then
++  py="$TREE/python.exe"
++else
++  echo "ERROR: no interpreter under $TREE to read the staged adapters back" >&2
++  exit 1
++fi
++KIROCREW_BUNDLED_ACP_DIR="$DEST" "$py" -I - <<'PY'
++import json, os, sys
++from pathlib import Path
++
++from kiro_crew.acp.harness import claude
++
++argv = claude._resolve_bundled_claude_acp()
++if not argv:
++    sys.exit("ERROR: the staged tree does not read back as a bundled claude-agent-acp")
++version = claude._claude_adapter_installed_version(argv)
++dest = Path(os.environ["KIROCREW_BUNDLED_ACP_DIR"])
++pins = json.loads((dest / "package.json").read_text(encoding="utf-8"))
++want = pins["dependencies"][claude.CLAUDE_ACP_NPM_PKG]
++if version != want:
++    sys.exit(f"ERROR: staged {claude.CLAUDE_ACP_NPM_PKG} {version!r}, pinned {want!r}")
++print(f"    adapter: {claude.CLAUDE_ACP_NPM_PKG}@{version}")
++PY
++echo "    staged ACP adapters -> backend-dist/$(basename "$DEST")/ ($(du -sh "$DEST" 2>/dev/null | cut -f1))"
+diff --git a/src/kiro_crew/acp/adapter_bundle.py b/src/kiro_crew/acp/adapter_bundle.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..684547c8f499bd8dd896e78271cc33665cc87f38
+--- /dev/null
++++ b/src/kiro_crew/acp/adapter_bundle.py
+@@ -0,0 +1,110 @@
++"""Node ACP adapters the desktop app stages into its own resources.
++
++``packaging/stage-acp-adapters.sh`` (``BUNDLE_ACP_ADAPTERS=1``) installs the adapter
++versions the installers pin (``packaging/acp-adapters/package.json``) together with a
++Node runtime into ``<resources>/backend-dist/acp-adapters/``::
++
++    acp-adapters/
++      package.json                         the pin file the install was made from
++      node/node.exe                        Windows
++      node/bin/node                        macOS, Linux
++      node_modules/<adapter package>/...   npm's hoisted install
++
++The Electron shell exports that root as :data:`~kiro_crew.constants.BUNDLED_ACP_DIR_ENV`
++when it shipped. The shared Node-adapter ladder
++(:func:`kiro_crew.acp.launch._resolve_node_adapter_argv`) asks this module LAST, after
++every install of the user's own, so an adapter the user installed (often a newer one)
++keeps winning and the bundled copy only removes the need for Node and a global npm
++install on a machine that has neither -- the same ranking the bundled KAS engine has
++behind the data home's own install.
++
++Harness-neutral: a resolver names its package entry and dependency marker, exactly as
++it does for the project-local rung (H13).
++"""
++
++from __future__ import annotations
++
++import logging
++import os
++from collections.abc import Mapping
++from pathlib import Path
++
++from kiro_crew import platform_compat
++from kiro_crew.constants import BUNDLED_ACP_DIR_ENV
++
++logger = logging.getLogger(__name__)
++
++__all__ = [
++    "BUNDLED_ACP_DIR_ENV",
++    "bundled_adapter_argv",
++    "bundled_node",
++    "bundled_root",
++]
++
++#: The Node binary inside the staged root, per platform family.
++_NODE_WINDOWS = Path("node", "node.exe")
++_NODE_POSIX = Path("node", "bin", "node")
++
++
++def bundled_root(environ: Mapping[str, str] | None = None) -> Path | None:
++    """The staged adapters root the shell exported, or ``None``.
++
++    Unset, whitespace-only, relative and missing all read as "nothing bundled": the
++    shell exports an absolute path only when the build staged the tree, so anything
++    else is not a root this module should trust.
++    """
++    env = os.environ if environ is None else environ
++    value = env.get(BUNDLED_ACP_DIR_ENV, "").strip()
++    if not value:
++        return None
++    root = Path(value)
++    if not root.is_absolute() or not root.is_dir():
++        return None
++    return root
++
++
++def bundled_node(root: Path, *, windows: bool | None = None) -> Path | None:
++    """The staged Node binary under *root*, or ``None`` when it is not there."""
++    is_windows = platform_compat.IS_WINDOWS if windows is None else windows
++    node = root / (_NODE_WINDOWS if is_windows else _NODE_POSIX)
++    return node if node.is_file() else None
++
++
++def bundled_adapter_argv(
++    pkg_entry: Path,
++    dep_marker: Path,
++    *,
++    environ: Mapping[str, str] | None = None,
++    windows: bool | None = None,
++) -> list[str] | None:
++    """``[node, entry]`` for the staged copy of one adapter, or ``None``.
++
++    *pkg_entry* is the adapter's entry relative to a ``node_modules`` root
++    (``@agentclientprotocol/claude-agent-acp/dist/index.js``); *dep_marker* is the
++    dependency its entry imports first (``launch.ACP_SDK_DEP_MARKER``). The staged
++    tree is one hoisted ``npm install``, so the marker must sit in the same
++    ``node_modules``; a tree without it would die at ESM import after the spawn, so
++    it is refused here and the refusal is logged.
++    """
++    root = bundled_root(environ)
++    if root is None:
++        return None
++    node = bundled_node(root, windows=windows)
++    entry = root / "node_modules" / pkg_entry
++    if node is None or not entry.is_file():
++        logger.debug(
++            "Bundled ACP adapters at %s carry no %s (node: %s)",
++            root,
++            pkg_entry.as_posix(),
++            node,
++        )
++        return None
++    if not (root / "node_modules" / dep_marker).is_dir():
++        logger.warning(
++            "Skipping bundled ACP adapter %s: %s is missing beside it; the staged "
++            "tree is incomplete.",
++            entry,
++            dep_marker.as_posix(),
++        )
++        return None
++    return [str(node), str(entry)]
+diff --git a/src/kiro_crew/acp/harness/claude.py b/src/kiro_crew/acp/harness/claude.py
+index 06af26192ad9ed15ff20781d14a61fbdc489eb31..c5135292ed63806d5833eb0d93142509368d35e1 100644
+--- a/src/kiro_crew/acp/harness/claude.py
++++ b/src/kiro_crew/acp/harness/claude.py
+@@ -25,6 +25,7 @@ from pathlib import Path
+ from typing import Any
+ 
+ from kiro_crew import model_registry, platform_compat
++from kiro_crew.acp import adapter_bundle
+ from kiro_crew.acp import launch as launch_mod
+ from kiro_crew.acp.harness.base import ProcessAdapter, SpawnContext, SpawnPlan
+ from kiro_crew.acp.transport_errors import AcpError
+@@ -104,16 +105,26 @@ def _resolve_vendored_claude_acp(pkg_dir: Path | None = None) -> str | None:
+     )
+ 
+ 
++def _resolve_bundled_claude_acp() -> list[str] | None:
++    """``[node, entry]`` for the desktop app's staged claude-agent-acp, or None.
++
++    The claude spelling of :func:`~kiro_crew.acp.adapter_bundle.bundled_adapter_argv`.
++    """
++    return adapter_bundle.bundled_adapter_argv(_CLAUDE_ACP_PKG_ENTRY, _CLAUDE_ACP_DEP_MARKER)
++
++
+ def _resolve_claude_acp_bin() -> tuple[list[str] | None, str]:
+     """Find the claude-agent-acp Node entry script and its searched PATH.
+ 
+     The shared ladder (:func:`~kiro_crew.acp.launch._resolve_node_adapter_argv`) with
+-    this adapter's three parameters; ``CLAUDE_AGENT_ACP_BIN`` is the override.
++    this adapter's parameters; ``CLAUDE_AGENT_ACP_BIN`` is the override, and the
++    desktop app's staged copy is the last rung.
+     """
+     return launch_mod._resolve_node_adapter_argv(
+         bin_name=CLAUDE_ACP_BIN,
+         override_env="CLAUDE_AGENT_ACP_BIN",
+         vendored_entry=_resolve_vendored_claude_acp,
++        bundled_argv=_resolve_bundled_claude_acp,
+     )
+ 
+ 
+diff --git a/src/kiro_crew/acp/launch.py b/src/kiro_crew/acp/launch.py
+index 9084509c8490cc85cb3c3e5cc9afae8851f9c39b..7c01b784c00442df2440ab8fbef49f5b8975b7f3 100644
+--- a/src/kiro_crew/acp/launch.py
++++ b/src/kiro_crew/acp/launch.py
+@@ -277,6 +277,7 @@ def _resolve_node_adapter_argv(
+     bin_name: str,
+     override_env: str,
+     vendored_entry: Callable[[], str | None],
++    bundled_argv: Callable[[], list[str] | None] | None = None,
+ ) -> tuple[list[str] | None, str]:
+     """Find a Node stdio adapter's entry and the PATH searched for it.
+ 
+@@ -302,6 +303,9 @@ def _resolve_node_adapter_argv(
+       3. ``mise which <bin_name>`` (respects all mise config).
+       4. Direct glob under mise installs (fallback if mise exec fails).
+       5. Augmented PATH (includes mise shims, nvm, fnm, volta, npm -g).
++      6. *bundled_argv*: the desktop app's staged copy with its own Node
++         (:mod:`kiro_crew.acp.adapter_bundle`), ``[node, entry]`` as-is. Last, so
++         any install of the user's own wins; it serves a machine with no Node.
+     """
+     # Read through the client at call time: its unit tests rebind
+     # ``kiro_crew.acp.client.subprocess_mod`` under ``_mise_which``, and that rebind has
+@@ -361,6 +365,10 @@ def _resolve_node_adapter_argv(
+         if node_on_path:
+             return [node_on_path, resolved], search_path
+ 
++    bundled = bundled_argv() if bundled_argv is not None else None
++    if bundled:
++        return bundled, search_path
++
+     return None, search_path
+ 
+ 
+diff --git a/src/kiro_crew/constants.py b/src/kiro_crew/constants.py
+index 547116e8b7b113c96df1fb507eb798b3ee2cc7e0..43ab900569e46b39e139fea8883615840b785ff0 100644
+--- a/src/kiro_crew/constants.py
++++ b/src/kiro_crew/constants.py
+@@ -68,6 +68,12 @@ KIROCREW_SANDBOX_TOOL_VALUE = "1"
+ #: ACP tree to learn the env name.
+ BUNDLED_KAS_DIR_ENV = "KIROCREW_BUNDLED_KAS_DIR"
+ 
++#: The desktop app's staged Node ACP adapters root (``backend-dist/acp-adapters``),
++#: exported by the Electron shell when the build staged them
++#: (``website/electron/gateway-env.js``, ``bundledAcpAdaptersEnvironment``). Read by
++#: :mod:`kiro_crew.acp.adapter_bundle`.
++BUNDLED_ACP_DIR_ENV = "KIROCREW_BUNDLED_ACP_DIR"
++
+ # Canonical truthy set for boolean environment variables (KIROCREW_NO_JAIL,
+ # KIROCREW_DEV_MODE, …).  Use ``env_flag_enabled`` rather than ``bool(os.environ
+ # .get(...))`` — a bare bool() treats ``"0"``/``"false"`` as truthy, which for a
+diff --git a/src/kiro_crew/sandbox.py b/src/kiro_crew/sandbox.py
+index 6b33f6b96b8adde2ba9ad77c6e6340f734a4c746..b65a6ead87d84d84366b5078b599b9653b02ceef 100644
+--- a/src/kiro_crew/sandbox.py
++++ b/src/kiro_crew/sandbox.py
+@@ -699,6 +699,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
+         _STANDARD_DIRS,
+         _STRICT_DIRS,
+         _TIER_ORDINALS,
++        _bundled_acp_targets_cached,
+         _bundled_kas_targets_cached,
+         _bundled_kiro_cli_targets_cached,
+         _bundled_root_spellings,
+diff --git a/src/kiro_crew/sandbox_tiers.py b/src/kiro_crew/sandbox_tiers.py
+index 88f034eefc4ad59f99b7d986c0bfc31a62ea4b7e..8aada0e4792467bc6fe17adb15fd5c686effac6b 100644
+--- a/src/kiro_crew/sandbox_tiers.py
++++ b/src/kiro_crew/sandbox_tiers.py
+@@ -140,6 +140,12 @@ def _bundled_kiro_cli_targets_cached(bundled_kiro_dir: str) -> tuple[str, ...]:
+     return _bundled_root_spellings(bundled_kiro_dir)
+ 
+ 
++@functools.lru_cache(maxsize=1)
++def _bundled_acp_targets_cached(bundled_acp_dir: str) -> tuple[str, ...]:
++    """Both spellings of the desktop app's staged Node ACP adapters root, or empty."""
++    return _bundled_root_spellings(bundled_acp_dir)
++
++
+ def _resolved_install_root_targets() -> list[str]:
+     """The running gateway's packaged install tree, sealed read-only for every
+     sandboxed child -- plus the desktop app's staged KAS engine root and bundled kiro-cli
+@@ -169,13 +175,19 @@ def _resolved_install_root_targets() -> list[str]:
+     ``KIRO_NO_AUTO_UPDATE=1``, so kiro-cli never rewrites its own tree; the app's own
+     update replaces the bundle from outside every sandbox.
+ 
++    The staged Node ACP adapters root (:data:`constants.BUNDLED_ACP_DIR_ENV`,
++    ``backend-dist/acp-adapters``) is the same class once more: the gateway spawns
++    its Node with its adapter entry, outside any sandbox, for every session of a
++    harness whose adapter the user did not install. The shell exports the variable
++    only when the build staged the tree, which nothing at run time writes.
++
+     Computed once per process: no location moves under a running gateway, and
+     caching keeps the ``realpath`` calls off every later spawn. Never raises.
+     """
+     # Read here rather than imported at module scope: every module-level name of this
+     # module is served through the ``sandbox`` facade, and each env name is its
+     # defining module's to export, not this one's.
+-    from kiro_crew.constants import BUNDLED_KAS_DIR_ENV
++    from kiro_crew.constants import BUNDLED_ACP_DIR_ENV, BUNDLED_KAS_DIR_ENV
+     from kiro_crew.kiro_cli_bundle import BUNDLED_KIRO_DIR_ENV
+ 
+     targets: list[str] = []
+@@ -193,6 +205,10 @@ def _resolved_install_root_targets() -> list[str]:
+         )
+     except Exception:
+         pass
++    try:
++        targets.extend(_bundled_acp_targets_cached(os.environ.get(BUNDLED_ACP_DIR_ENV, "").strip()))
++    except Exception:
++        pass
+     return list(dict.fromkeys(targets))
+ 
+ 
+diff --git a/test/test_acp_adapter_bundle.py b/test/test_acp_adapter_bundle.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..f53444890f8f8014072f673611e2b772fdcd5d27
+--- /dev/null
++++ b/test/test_acp_adapter_bundle.py
+@@ -0,0 +1,192 @@
++"""The desktop app's staged Node ACP adapters (``acp.adapter_bundle``) and where the
++Claude adapter ladder ranks them: after every install of the user's own.
++"""
++
++import json
++from pathlib import Path
++
++import pytest
++
++from kiro_crew.acp import adapter_bundle
++from kiro_crew.acp import client as client_mod
++from kiro_crew.acp import launch as launch_mod
++from kiro_crew.acp.harness import claude as claude_mod
++from kiro_crew.agent_sdk import backend_install
++
++ENV = adapter_bundle.BUNDLED_ACP_DIR_ENV
++PIN = "0.93.0"
++
++
++def _stage(root: Path, *, node: bool = True, dep: bool = True) -> Path:
++    """A staged tree as packaging/stage-acp-adapters.sh lays it down; returns the entry."""
++    pkg = root / "node_modules" / claude_mod.CLAUDE_ACP_NPM_PKG
++    entry = root / "node_modules" / claude_mod._CLAUDE_ACP_PKG_ENTRY
++    entry.parent.mkdir(parents=True)
++    entry.write_text("// fake adapter\n", encoding="utf-8")
++    (pkg / "package.json").write_text(
++        json.dumps({"name": claude_mod.CLAUDE_ACP_NPM_PKG, "version": PIN}), encoding="utf-8"
++    )
++    (root / "package.json").write_text(
++        json.dumps({"name": "kirocrew-acp-adapters", "dependencies": {}}), encoding="utf-8"
++    )
++    if dep:
++        (root / "node_modules" / claude_mod._CLAUDE_ACP_DEP_MARKER).mkdir(parents=True)
++    if node:
++        # Both platform layouts, so the test reads the same on every host.
++        (root / "node").mkdir()
++        (root / "node" / "node.exe").write_bytes(b"")
++        (root / "node" / "bin").mkdir()
++        (root / "node" / "bin" / "node").write_bytes(b"")
++    return entry
++
++
++def _node_path(root: Path) -> str:
++    rel = (
++        ("node", "node.exe")
++        if adapter_bundle.platform_compat.IS_WINDOWS
++        else ("node", "bin", "node")
++    )
++    return str(root.joinpath(*rel))
++
++
++class TestBundledRoot:
++    def test_unset_blank_relative_and_missing_read_as_nothing(self, tmp_path):
++        assert adapter_bundle.bundled_root({}) is None
++        assert adapter_bundle.bundled_root({ENV: "   "}) is None
++        assert adapter_bundle.bundled_root({ENV: "relative/acp-adapters"}) is None
++        assert adapter_bundle.bundled_root({ENV: str(tmp_path / "absent")}) is None
++
++    def test_existing_absolute_dir_is_the_root(self, tmp_path):
++        assert adapter_bundle.bundled_root({ENV: f" {tmp_path} "}) == tmp_path
++
++
++class TestBundledAdapterArgv:
++    @pytest.mark.parametrize(
++        ("windows", "node_rel"),
++        [(True, ("node", "node.exe")), (False, ("node", "bin", "node"))],
++    )
++    def test_complete_tree_is_node_plus_entry(self, tmp_path, windows, node_rel):
++        entry = _stage(tmp_path)
++        argv = adapter_bundle.bundled_adapter_argv(
++            claude_mod._CLAUDE_ACP_PKG_ENTRY,
++            claude_mod._CLAUDE_ACP_DEP_MARKER,
++            environ={ENV: str(tmp_path)},
++            windows=windows,
++        )
++        assert argv == [str(tmp_path.joinpath(*node_rel)), str(entry)]
++
++    def test_tree_without_node_is_refused(self, tmp_path):
++        _stage(tmp_path, node=False)
++        assert (
++            adapter_bundle.bundled_adapter_argv(
++                claude_mod._CLAUDE_ACP_PKG_ENTRY,
++                claude_mod._CLAUDE_ACP_DEP_MARKER,
++                environ={ENV: str(tmp_path)},
++            )
++            is None
++        )
++
++    def test_tree_without_the_acp_sdk_is_refused(self, tmp_path):
++        _stage(tmp_path, dep=False)
++        assert (
++            adapter_bundle.bundled_adapter_argv(
++                claude_mod._CLAUDE_ACP_PKG_ENTRY,
++                claude_mod._CLAUDE_ACP_DEP_MARKER,
++                environ={ENV: str(tmp_path)},
++            )
++            is None
++        )
++
++    def test_nothing_exported_is_nothing_bundled(self, tmp_path):
++        _stage(tmp_path)
++        assert (
++            adapter_bundle.bundled_adapter_argv(
++                claude_mod._CLAUDE_ACP_PKG_ENTRY,
++                claude_mod._CLAUDE_ACP_DEP_MARKER,
++                environ={},
++            )
++            is None
++        )
++
++
++@pytest.fixture
++def no_user_install(tmp_path, monkeypatch):
++    """A machine with no Node, no mise, no global npm adapter and no claude CLI."""
++    home = tmp_path / "home"
++    home.mkdir()
++    monkeypatch.delenv("CLAUDE_AGENT_ACP_BIN", raising=False)
++    monkeypatch.delenv("CLAUDE_CODE_EXECUTABLE", raising=False)
++    monkeypatch.setattr(Path, "home", staticmethod(lambda: home))
++    monkeypatch.setattr(client_mod, "_mise_which", lambda tool: None)
++    monkeypatch.setattr(claude_mod, "_resolve_vendored_claude_acp", lambda: None)
++    monkeypatch.setattr(launch_mod.shutil, "which", lambda name, path=None: None)
++    monkeypatch.setattr(claude_mod, "_claude_acp_argv_cache", launch_mod._UNRESOLVED)
++    return tmp_path
++
++
++class TestClaudeLadder:
++    def test_bundled_copy_serves_a_machine_with_no_install(self, no_user_install, monkeypatch):
++        root = no_user_install / "acp-adapters"
++        entry = _stage(root)
++        monkeypatch.setenv(ENV, str(root))
++        argv, _searched = claude_mod._resolve_claude_acp_bin()
++        assert argv == [_node_path(root), str(entry)]
++        assert claude_mod._claude_adapter_installed_version(argv) == PIN
++
++    def test_no_bundle_and_no_install_is_still_not_found(self, no_user_install, monkeypatch):
++        monkeypatch.delenv(ENV, raising=False)
++        argv, _searched = claude_mod._resolve_claude_acp_bin()
++        assert argv is None
++
++    def test_users_own_install_on_path_wins_over_the_bundle(self, no_user_install, monkeypatch):
++        root = no_user_install / "acp-adapters"
++        _stage(root)
++        monkeypatch.setenv(ENV, str(root))
++        user_bin = no_user_install / "npm-global" / "claude-agent-acp.cmd"
++        user_bin.parent.mkdir()
++        user_bin.write_text("@echo off\n", encoding="utf-8")
++        user_bin.chmod(0o755)
++        monkeypatch.setattr(
++            launch_mod.shutil,
++            "which",
++            lambda name, path=None: str(user_bin) if name == claude_mod.CLAUDE_ACP_BIN else None,
++        )
++        monkeypatch.setattr(launch_mod.platform_compat, "is_executable_file", lambda p: True)
++        argv, _searched = claude_mod._resolve_claude_acp_bin()
++        assert argv is not None and str(user_bin) in argv[-1]
++        assert _node_path(root) not in argv
++
++    def test_override_wins_over_the_bundle(self, no_user_install, monkeypatch):
++        root = no_user_install / "acp-adapters"
++        _stage(root)
++        monkeypatch.setenv(ENV, str(root))
++        override = no_user_install / "my-adapter.exe"
++        override.write_bytes(b"")
++        monkeypatch.setenv("CLAUDE_AGENT_ACP_BIN", str(override))
++        monkeypatch.setattr(launch_mod.platform_compat, "is_executable_file", lambda p: True)
++        argv, _searched = claude_mod._resolve_claude_acp_bin()
++        assert argv is not None and _node_path(root) not in argv
++
++
++class TestInstallProbe:
++    def test_probe_reports_installed_with_only_the_bundle_and_a_claude_cli(
++        self, no_user_install, monkeypatch
++    ):
++        root = no_user_install / "acp-adapters"
++        _stage(root)
++        monkeypatch.setenv(ENV, str(root))
++        monkeypatch.setattr(claude_mod, "_resolve_claude_code_executable", lambda: "/x/claude")
++        state = backend_install._probe_claude()
++        assert state.installed == backend_install.INSTALLED
++        assert state.missing_components == ()
++
++    def test_probe_names_only_the_cli_when_the_bundle_serves_the_adapter(
++        self, no_user_install, monkeypatch
++    ):
++        root = no_user_install / "acp-adapters"
++        _stage(root)
++        monkeypatch.setenv(ENV, str(root))
++        monkeypatch.setattr(claude_mod, "_resolve_claude_code_executable", lambda: None)
++        state = backend_install._probe_claude()
++        assert state.installed == backend_install.MISSING
++        assert state.missing_components == (backend_install.COMPONENT_CLAUDE_CODE_CLI,)
+diff --git a/test/test_sandbox_install_root_seal.py b/test/test_sandbox_install_root_seal.py
+index 44c2336038f71150ac73ee21cb1f89a2b735d1c2..158dc8f83dfe60548948284beb3864e01c2376af 100644
+--- a/test/test_sandbox_install_root_seal.py
++++ b/test/test_sandbox_install_root_seal.py
+@@ -22,7 +22,7 @@ from pathlib import Path
+ import pytest
+ 
+ from kiro_crew import sandbox, sandbox_plan, sandbox_seatbelt, sandbox_tiers
+-from kiro_crew.constants import BUNDLED_KAS_DIR_ENV
++from kiro_crew.constants import BUNDLED_ACP_DIR_ENV, BUNDLED_KAS_DIR_ENV
+ from kiro_crew.kiro_cli_bundle import BUNDLED_KIRO_DIR_ENV
+ from kiro_crew.sandbox_plan import (
+     BACKEND_NAMESPACE,
+@@ -97,10 +97,42 @@ def test_this_source_checkout_is_not_sealed(monkeypatch: pytest.MonkeyPatch) ->
+         pytest.skip("running from a packaged install")
+     monkeypatch.delenv(BUNDLED_KAS_DIR_ENV, raising=False)
+     monkeypatch.delenv(BUNDLED_KIRO_DIR_ENV, raising=False)
++    monkeypatch.delenv(BUNDLED_ACP_DIR_ENV, raising=False)
+     sandbox_tiers._bundled_kiro_cli_targets_cached.cache_clear()
++    sandbox_tiers._bundled_acp_targets_cached.cache_clear()
+     assert sandbox._resolved_install_root_targets() == []
+ 
+ 
++# --------------------------------------------------------------------------- #
++# The desktop app's staged Node ACP adapters root rides the same seal.
++# --------------------------------------------------------------------------- #
++
++
++def test_the_bundled_acp_adapters_root_is_sealed(
++    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    # The gateway spawns the Node staged there, with an adapter entry beside it,
++    # unsandboxed: a child that could write the tree would choose the program every
++    # later session runs. Exported only when the build staged it.
++    root = tmp_path / "Resources" / "backend-dist" / "acp-adapters"
++    root.mkdir(parents=True)
++    monkeypatch.setenv(BUNDLED_ACP_DIR_ENV, f" {root} ")
++    sandbox_tiers._bundled_acp_targets_cached.cache_clear()
++    assert os.path.normpath(str(root)) in sandbox._resolved_install_root_targets()
++
++    monkeypatch.setenv(BUNDLED_ACP_DIR_ENV, "  ")
++    sandbox_tiers._bundled_acp_targets_cached.cache_clear()
++    assert os.path.normpath(str(root)) not in sandbox._resolved_install_root_targets()
++    sandbox_tiers._bundled_acp_targets_cached.cache_clear()
++
++
++def test_the_adapter_bundle_reads_the_sealed_env_name() -> None:
++    # One name, defined in ``constants``: the resolver and the seal cannot drift.
++    from kiro_crew.acp import adapter_bundle
++
++    assert adapter_bundle.BUNDLED_ACP_DIR_ENV == BUNDLED_ACP_DIR_ENV == "KIROCREW_BUNDLED_ACP_DIR"
++
++
+ # --------------------------------------------------------------------------- #
+ # The desktop app's staged KAS engine root rides the same seal.
+ # --------------------------------------------------------------------------- #
+diff --git a/test/test_sandbox_refactor_facade.py b/test/test_sandbox_refactor_facade.py
+index 98121b4875a6e8e9eafa70f9eb4e8fe282c979bc..897e04fbfaab8211d12ac95ae5b4d1dcdad2570d 100644
+--- a/test/test_sandbox_refactor_facade.py
++++ b/test/test_sandbox_refactor_facade.py
+@@ -164,7 +164,8 @@ _MOVED: dict[str, tuple[str, ...]] = {
+     "kiro_crew.sandbox_tiers": tuple("""
+         _resolved_kiro_agents_targets _PACKAGED_INSTALL_DIR_NAMES install_root_targets_for
+         _install_root_targets_with _install_root_targets_cached _resolved_install_root_targets
+-        _bundled_kas_targets_cached _bundled_kiro_cli_targets_cached _bundled_root_spellings
++        _bundled_kas_targets_cached _bundled_kiro_cli_targets_cached _bundled_acp_targets_cached
++        _bundled_root_spellings
+         _gateway_package_dir _APP_BACKEND_OWNED_LEAVES app_backend_visible_targets
+         crew_home_visible_spellings carveout_chain_has_planted_link
+         enterprise_policy_cache_view _caller_mask_contains _POLICY_CACHE_META_LEAF
+diff --git a/website/electron/gateway-env.js b/website/electron/gateway-env.js
+index 11ca3f1e89ef4ed42ab619d2b6e0fcab19723543..dbb583306e6a5c6cdd182306e20e9c83e87d0d07 100644
+--- a/website/electron/gateway-env.js
++++ b/website/electron/gateway-env.js
+@@ -81,6 +81,9 @@ const BUNDLED_KAS_SUBDIR = ["backend-dist", "kas"];
+ // `_INSTALL_RECORD_NAME`; the version is whatever the build staged, which is
+ // the backend's pin -- this side never carries the pin itself).
+ const BUNDLED_KAS_VERSION_FILE = "BUNDLED-VERSION";
++// Where packaging/stage-acp-adapters.sh (BUNDLE_ACP_ADAPTERS) stages the pinned
++// Node ACP adapters and their Node runtime.
++const BUNDLED_ACP_SUBDIR = ["backend-dist", "acp-adapters"];
+ const BUNDLED_KAS_RECORD = "install.json";
+ 
+ /**
+@@ -358,10 +361,43 @@ function bundledKasEnvironment(fs, path, resourcesPath, opts) {
+   return { KIROCREW_BUNDLED_KAS_DIR: root };
+ }
+ 
++/**
++ * Point the gateway at the Node ACP adapters staged into the app's resources.
++ *
++ * `packaging/stage-acp-adapters.sh` (BUNDLE_ACP_ADAPTERS) installs the adapter
++ * versions the installers pin, with a Node runtime, under
++ * `<resources>/backend-dist/acp-adapters/`. `KIROCREW_BUNDLED_ACP_DIR` names that
++ * root ONLY when it shipped with its Node binary; the backend
++ * (`acp/adapter_bundle.py`) owns the adapter entry names and ranks this copy
++ * after every install of the user's own, so it only stands in for a machine
++ * with no Node and no global `npm i -g`. Nothing is executed here: the build
++ * already ran the staged Node, and a copy that cannot run fails at session spawn.
++ *
++ * @param {Pick<typeof import("fs"), "statSync">} fs
++ * @param {Pick<typeof import("path"), "join">} path
++ * @param {string | undefined} resourcesPath
++ * @param {{ platform?: string }} [opts]
++ * @returns {NodeJS.ProcessEnv}
++ */
++function bundledAcpAdaptersEnvironment(fs, path, resourcesPath, opts) {
++  if (!resourcesPath) return {};
++  const root = path.join(resourcesPath, ...BUNDLED_ACP_SUBDIR);
++  const platform = (opts && opts.platform) || process.platform;
++  const node =
++    platform === "win32" ? path.join(root, "node", "node.exe") : path.join(root, "node", "bin", "node");
++  try {
++    if (!fs.statSync(root).isDirectory() || !fs.statSync(node).isFile()) return {};
++  } catch {
++    return {};
++  }
++  return { KIROCREW_BUNDLED_ACP_DIR: root };
++}
++
+ module.exports = {
+   buildGatewayEnvironment,
+   bundledKiroCliEnvironment,
+   bundledKasEnvironment,
++  bundledAcpAdaptersEnvironment,
+   staysWithinStagedTree,
+   gatewayBytecodeEnvironment,
+   GATEWAY_UTF8_ENV,
+diff --git a/website/electron/gateway-supervisor.js b/website/electron/gateway-supervisor.js
+index 8cf18da2abd8d0c7ff34a037a70051c241d76508..c06a52fcbd3c2e07434cb49a09db3418b5ddddd2 100644
+--- a/website/electron/gateway-supervisor.js
++++ b/website/electron/gateway-supervisor.js
+@@ -15,6 +15,7 @@ const {
+   buildGatewayEnvironment,
+   bundledKiroCliEnvironment,
+   bundledKasEnvironment,
++  bundledAcpAdaptersEnvironment,
+   gatewayBytecodeEnvironment,
+ } = require("./gateway-env");
+ const { readSystemProxyEnvironment } = require("./system-proxy-env");
+@@ -917,6 +918,11 @@ function createGatewaySupervisor({
+         ...bundledKasEnvironment(fs, path, processObj.resourcesPath, {
+           log: glog,
+         }),
++        // The pinned Node ACP adapters with their own Node (BUNDLE_ACP_ADAPTERS):
++        // the user's own install still wins (see gateway-env.js).
++        ...bundledAcpAdaptersEnvironment(fs, path, processObj.resourcesPath, {
++          platform: processObj.platform,
++        }),
+         ...gatewayBytecodeEnvironment(
+           processObj.platform,
+           path.join(kirocrewDir, "cache", "pycache"),
+diff --git a/website/electron/test/acp-adapters-env.test.js b/website/electron/test/acp-adapters-env.test.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..5adde075a96f84fec8c4092a3c5918cbe17964ac
+--- /dev/null
++++ b/website/electron/test/acp-adapters-env.test.js
+@@ -0,0 +1,47 @@
++"use strict";
++
++// bundledAcpAdaptersEnvironment: KIROCREW_BUNDLED_ACP_DIR is exported only when the
++// build staged backend-dist/acp-adapters/ with the Node binary for this platform.
++
++const test = require("node:test");
++const assert = require("node:assert");
++const fs = require("node:fs");
++const os = require("node:os");
++const path = require("node:path");
++
++const { bundledAcpAdaptersEnvironment } = require("../gateway-env");
++
++function stage(withNode, platform) {
++  const res = fs.mkdtempSync(path.join(os.tmpdir(), "acp-adapters-env-"));
++  const root = path.join(res, "backend-dist", "acp-adapters");
++  fs.mkdirSync(path.join(root, "node", "bin"), { recursive: true });
++  if (withNode) {
++    const node =
++      platform === "win32" ? path.join(root, "node", "node.exe") : path.join(root, "node", "bin", "node");
++    fs.writeFileSync(node, "");
++  }
++  return { res, root };
++}
++
++for (const platform of ["win32", "linux"]) {
++  test(`exports the staged root when its Node shipped (${platform})`, (t) => {
++    const { res, root } = stage(true, platform);
++    t.after(() => fs.rmSync(res, { recursive: true, force: true }));
++    assert.deepStrictEqual(bundledAcpAdaptersEnvironment(fs, path, res, { platform }), {
++      KIROCREW_BUNDLED_ACP_DIR: root,
++    });
++  });
++
++  test(`exports nothing when the staged root has no Node (${platform})`, (t) => {
++    const { res } = stage(false, platform);
++    t.after(() => fs.rmSync(res, { recursive: true, force: true }));
++    assert.deepStrictEqual(bundledAcpAdaptersEnvironment(fs, path, res, { platform }), {});
++  });
++}
++
++test("exports nothing without resources or without the staged root", (t) => {
++  const res = fs.mkdtempSync(path.join(os.tmpdir(), "acp-adapters-env-"));
++  t.after(() => fs.rmSync(res, { recursive: true, force: true }));
++  assert.deepStrictEqual(bundledAcpAdaptersEnvironment(fs, path, undefined), {});
++  assert.deepStrictEqual(bundledAcpAdaptersEnvironment(fs, path, res), {});
++});

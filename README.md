@@ -71,9 +71,11 @@ Everything DevTeam publishes outside its own install comes from the **Side-by-si
 |---|---|---|---|
 | `CLI_NAME` | `devteam` | `kirocrew` | Command on PATH (`~/.local/bin/devteam`), bundle `bin/devteam[.cmd]`, console script, `--version`, CLI usage. No `kirocrew` is published on PATH. Agents get both names in their private `<home>/kirocrew-bin/`. |
 | `DATA_HOME` | `~/.devteam` | `~/.kiro/crew` | Default data home for the gateway, CLI and desktop app. `DEVTEAM_HOME` overrides it. Exported as `KIROCREW_HOME` at startup, so child processes use it too. The legacy `~/.kirocrew` migration is off. |
+| `KIRO_DIR` | `kiro` | (`~/.kiro`) | Where the files upstream keeps in kiro-cli's `~/.kiro` live: a folder of the data home, so DevTeam's agent specs, MCP server registry (`settings/mcp.json`), crewmates, prompts, steering and skills are in `~/.devteam/kiro/` and a fresh install creates no `~/.kiro` (patch `0090`). `KIRO_HOME` still overrides it. Nothing is migrated from an existing `~/.kiro`. |
 | `GATEWAY_PORT` | `5486` | `5476` | Default dashboard and gateway port. `DEVTEAM_PORT` overrides it. Upstream treats 5476 as a lock, so two products must not share it. |
 | `ENV_PREFIX` | `DEVTEAM` | `KIROCREW` | The variables users set: `DEVTEAM_HOME`, `DEVTEAM_PORT`, `DEVTEAM_TELEMETRY_DISABLED`. A `KIROCREW_HOME` or `KIROCREW_PORT` in the user's shell is ignored (patch `0020`). `KIROCREW_TELEMETRY_DISABLED` still turns telemetry off, so an opt-out isn't lost (patch `0030`). |
-| `DEFAULT_AGENT` | `claude` | `kas` | Harness used when `agent.acp_backend` is unset. An explicit choice is kept. |
+| `DEFAULT_AGENT` | `claude` | `kas` | Harness used when `agent.acp_backend` is unset. |
+| `SELECTABLE_AGENTS` | `claude` | all | The only harnesses users can choose (patch `0070`). Any other stored choice, including a saved agent pinned to one, falls back to the first entry. Without `kas`, the desktop app ships no KAS engine and `install.sh` skips its download. |
 | `URL_SCHEME` | `devteam` | `kirocrew` | Desktop deep links. |
 | `SERVICE_NAME` | `devteam` | `kirocrew` | systemd unit, and the launchd label `dev.<name>.gateway`. |
 | `DESKTOP_PACKAGE_NAME` | `devteam-desktop` | `kirocrew-desktop` | Desktop app data folder (`%APPDATA%\devteam-desktop`, `~/.config/devteam-desktop`) and Linux executable. |
@@ -87,11 +89,27 @@ How `DEVTEAM_HOME` / `DEVTEAM_PORT` work: internally the code still reads `KIROC
 
 DevTeam never reads or imports stock Kiro Crew's data: it starts with an empty `~/.devteam`.
 
-Still shared with stock Kiro Crew: kiro-cli's own `~/.kiro` (agents, settings). It belongs to kiro-cli, and only the Kiro or KAS backends use it.
+**Claude Code is DevTeam's only agent.** KAS (Kiro's agent engine) and the Kiro CLI harness are not offered, and DevTeam never downloads or bundles the KAS engine.
+
+The **desktop app** bundles the ACP adapter DevTeam starts (`@agentclientprotocol/claude-agent-acp`, at the version upstream's installers pin in `packaging/acp-adapters/package.json`) together with its own Node runtime, under `resources/backend-dist/acp-adapters/` (patch `0080`, build switch `BUNDLE_ACP_ADAPTERS`, which `scripts/rebrand.sh` turns on while `SELECTABLE_AGENTS` offers `claude`). So a desktop user needs only:
+
+- the Claude Code CLI (`claude`): <https://code.claude.com/docs/en/setup>. The installer's Finish page checks for it.
+
+The build ships Node's own `LICENSE` beside the binary (fetched from the release tag when the build host's Node has none), and the staged folder is sealed read-only for sandboxed agent processes, as upstream does for its bundled KAS engine and kiro-cli.
+
+The bundled adapter is the backend's last choice: an adapter the user installed themselves (`CLAUDE_AGENT_ACP_BIN`, a project `node_modules`, mise, or `npm i -g` on PATH) still wins. The build copies the build host's Node (22 or later; CI uses 24) and installs the adapter without optional dependencies, which leaves out the Agent SDK's ~250 MB native binary; DevTeam points the adapter at the user's `claude` instead. A universal macOS build skips the bundle.
+
+The **pip / `install.sh` install** bundles nothing, so those machines also need Node.js 22 or later and `npm i -g @agentclientprotocol/claude-agent-acp`.
+
+The dashboard's agent panel names whichever part is missing. A dedicated DevTeam agent ("DevOps") is planned separately.
+
+**Agent names in the dashboard.** The main agent shows as **DevOps** (`ASSISTANT_NAME`) and the role agents Crew writes for its own features as `devteam-worker`, `devteam-lite`, `devteam-team-lead`, ... (`AGENT_LABEL_PREFIX`) in the agent pickers, the chat header and sidebar, schedules, the crew editor and sub-agent rows (patch `0100`). This is display only: the ids, the spec files in `~/.devteam/kiro/agents/` (`kirocrew.json`, `kirocrew-worker.json`, ...), the CLI, logs and channels keep upstream's names, so nothing is migrated and upstream code that matches on the ids keeps working. The conductor keeps upstream's label, "Conductor".
 
 ## User-visible text
 
 `scripts/rewrite_strings.py` runs at the end of `prepare.sh`. It rewrites only text people read: string literals (never comments, docstrings or identifiers), dashboard catalog values in all 12 languages, HTML pages, the installer and the install scripts.
+
+It also rewrites the string and regex literals of the dashboard's own tests (`*.test.ts(x)`), so they check DevTeam's text instead of failing on upstream's. That pass uses the product-name rules, the link rules except the bare `kirodotdev/KiroCrew` path, and the CLI rule only for `kirocrew <word>` hints the dashboard itself shows. Tests that use the product name as data are listed in `DASHBOARD_TEST_SKIP` and left alone.
 
 | What | Becomes | Where it's defined |
 |---|---|---|
