@@ -1,0 +1,370 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Serge A. Salamanka" <ssalamanka@scnsoft.com>
+Date: Sun, 29 Nov 2026 02:05:46 +0300
+Subject: [PATCH] distribution: show the built-in agents under a distribution's
+ labels
+
+DISTRIBUTION.mainAgentLabel names the main agent (id kirocrew) and
+DISTRIBUTION.roleAgentLabelPrefix replaces the kirocrew in a built-in role
+agent's id (kirocrew-worker) wherever the dashboard shows it. Display only:
+ids, spec files, routing and search keys are unchanged, a crewmate that
+shares an id keeps its name, and both default to '' (show the id).
+
+builtinAgentDisplayName applies them, and the agent pickers, the folder
+default-agent picker, the crew editor's "built from" label and the
+subagent rows now go through it.
+
+diff --git a/website/src/components/AgentDropdownList.tsx b/website/src/components/AgentDropdownList.tsx
+index b9238e39103a02e26eca9289a1c717a6937c822e..45fa0bda6fe18ee6f7d4e2e4365a8b8f17006120 100644
+--- a/website/src/components/AgentDropdownList.tsx
++++ b/website/src/components/AgentDropdownList.tsx
+@@ -11,7 +11,7 @@ import { Star, Check, Users } from 'lucide-react'
+ import { isCrewmateChat, rowMemoryTag, type MemorySource } from '../lib/agentMemorySource'
+ 
+ import { i18nT } from '../i18n/t'
+-import { withMemorySource } from '../utils/agentLabel'
++import { builtinAgentDisplayName, withMemorySource } from '../utils/agentLabel'
+ 
+ export type AgentItemKind = 'member' | 'template'
+ 
+@@ -65,7 +65,7 @@ function AgentButton({ a, active, isDefault, memoryTag, showSource, activeRef, o
+   }
+   // A crewmate reads under its label, like every other surface that names it;
+   // a template has no label.
+-  const label = a.selection_kind === 'template' ? a.name : crewDisplayName(a)
++  const label = a.selection_kind === 'template' ? builtinAgentDisplayName(a.name) : crewDisplayName(a)
+ 
+   return (
+     <button
+@@ -157,7 +157,7 @@ export function DefaultAgentRow({ agentName, isDefault, onSetDefault, memoryTag
+    *  label then says which one it names, matching the row the badge marks. */
+   memoryTag?: MemorySource | null
+ }) {
+-  const shownName = withMemorySource(agentName, memoryTag)
++  const shownName = withMemorySource(builtinAgentDisplayName(agentName), memoryTag)
+   // Wraps rather than truncates. The label's whole job is to name WHICH agent the
+   // write targets, and that identifier sits mid-string — an ellipsis eats exactly
+   // the part that carries the meaning. The pop-up caps at 340px and agent names
+diff --git a/website/src/components/AgentSelector.tsx b/website/src/components/AgentSelector.tsx
+index 2c435f6e105c5fc0b0f52efb081d0bd37c64e5ef..55bd3636915807ded272dd3e0475f7992e56027a 100644
+--- a/website/src/components/AgentSelector.tsx
++++ b/website/src/components/AgentSelector.tsx
+@@ -14,6 +14,7 @@ import { i18nT } from '../i18n/t'
+ import { isAssistantMember } from '../lib/assistantMember'
+ import type { MarkdownBlock } from '../lib/markdownAgents'
+ import { useInsideDialog } from './overlayRoot'
++import { builtinAgentDisplayName } from '../utils/agentLabel'
+ export interface KiroCrewAgent {
+   name: string
+   kiro_agent: string
+@@ -69,6 +70,13 @@ export interface KiroCrewAgent {
+  *  trim — a stored label arrives trimmed, but an in-flight edit draft may
+  *  not be). The built-in Assistant (see `isAssistantMember`) with no label of
+  *  its own reads as its localized name rather than its config key. */
++/** A roster row's label: a crewmate's display name, a template's display name
++ *  (a built-in agent may read under a distribution's label). Display only. */
++function agentRowLabel(a: KiroCrewAgent): string {
++  const shown = crewDisplayName(a)
++  return shown === a.name && a.selection_kind !== 'member' ? builtinAgentDisplayName(a.name) : shown
++}
++
+ export function crewDisplayName(a: Pick<KiroCrewAgent, 'name' | 'display_name'> & { kiro_agent?: unknown }): string {
+   return a.display_name?.trim() || (isAssistantMember(a) ? i18nT('components.assistantWelcome.default_name') : a.name)
+ }
+@@ -148,12 +156,12 @@ export default function AgentSelector({ agents, defaultAgent, value, onChange, m
+   // roster row is at hand, the raw identity otherwise (a roster still loading,
+   // or a value naming an agent the roster does not list).
+   const activeAgent = agents.find(a => a.name === active)
+-  const activeLabel = activeAgent ? crewDisplayName(activeAgent) : active
++  const activeLabel = activeAgent ? agentRowLabel(activeAgent) : builtinAgentDisplayName(active)
+ 
+   const filtered = useMemo(
+     () => filter
+       ? agents.filter(a =>
+-          (a.name + ' ' + (a.display_name ?? '')).toLowerCase().includes(filter.toLowerCase()))
++          (a.name + ' ' + (a.display_name ?? '') + ' ' + agentRowLabel(a)).toLowerCase().includes(filter.toLowerCase()))
+       : agents,
+     [agents, filter],
+   )
+@@ -275,7 +283,7 @@ export default function AgentSelector({ agents, defaultAgent, value, onChange, m
+       >
+         <div className="flex flex-col min-w-0 flex-1">
+           <div className="flex items-center gap-1.5">
+-            <span className={`text-[13px] font-mono font-semibold truncate ${isCurrent ? 'text-accent' : 'text-text'}`}>{crewDisplayName(a)}</span>
++            <span className={`text-[13px] font-mono font-semibold truncate ${isCurrent ? 'text-accent' : 'text-text'}`}>{agentRowLabel(a)}</span>
+             {isDefault && <span className="px-1.5 py-[1px] rounded-full text-[10px] font-bold bg-accent-subtle text-accent border border-accent/30 shrink-0">{i18nT('components.agentSelector.default')}</span>}
+             {a.source && (
+               <SourceBadge source={a.source} className="shrink-0">
+diff --git a/website/src/components/crew/builtFromName.test.tsx b/website/src/components/crew/builtFromName.test.tsx
+index e94afc5034070bc6d3c48e11f211e220d7169a2a..043a0224103930a73d8417b89dd9ac980a7801d6 100644
+--- a/website/src/components/crew/builtFromName.test.tsx
++++ b/website/src/components/crew/builtFromName.test.tsx
+@@ -1,10 +1,12 @@
+ import { describe, expect, it } from 'vitest'
+ import { mateAbilitiesLabel, templateDisplayName } from './builtFromName'
++import { builtinAgentDisplayName } from '../../utils/agentLabel'
+ 
+ describe('templateDisplayName', () => {
+   it('labels the default template and the source-defined agents a crewmate runs on as the default', () => {
+     for (const id of ['kirocrew', 'kirocrew-mate-conductor', 'kirocrew-mate-worker', '']) {
+-      expect(templateDisplayName(id)).toBe('kirocrew (default)')
++      // The default template reads under the distribution's label (`kirocrew` upstream).
++      expect(templateDisplayName(id)).toBe(`${builtinAgentDisplayName('kirocrew')} (default)`)
+     }
+   })
+ 
+diff --git a/website/src/components/crew/builtFromName.ts b/website/src/components/crew/builtFromName.ts
+index 826607927cf30c8f3655449816cd8dfcb19923f4..4781a20cca6191c9f39212d2a6e0db5f33cdfe0a 100644
+--- a/website/src/components/crew/builtFromName.ts
++++ b/website/src/components/crew/builtFromName.ts
+@@ -8,6 +8,7 @@
+  * as a mate rather than by a provenance it no longer tracks.
+  */
+ import { i18nT } from '../../i18n/t'
++import { builtinAgentDisplayName } from '../../utils/agentLabel'
+ 
+ /** The built-in template a crewmate starts from unless another is picked. */
+ export const DEFAULT_TEMPLATE = 'kirocrew'
+@@ -18,9 +19,9 @@ const SOURCE_DEFINED = new Set(['kirocrew-mate-conductor', 'kirocrew-mate-worker
+ /** A template's name as the user sees it: the default one is labelled as such. */
+ export function templateDisplayName(name: string): string {
+   if (!name || name === DEFAULT_TEMPLATE || SOURCE_DEFINED.has(name)) {
+-    return i18nT('pages.membersPage.built_from_default', { agent: DEFAULT_TEMPLATE })
++    return i18nT('pages.membersPage.built_from_default', { agent: builtinAgentDisplayName(DEFAULT_TEMPLATE) })
+   }
+-  return name
++  return builtinAgentDisplayName(name)
+ }
+ 
+ /**
+diff --git a/website/src/components/folderAgentOptions.ts b/website/src/components/folderAgentOptions.ts
+index 61d4bb65dd75e06dbc377095150e009e202e1b5f..40f1f90e35f0462a833df20213466db9e198f790 100644
+--- a/website/src/components/folderAgentOptions.ts
++++ b/website/src/components/folderAgentOptions.ts
+@@ -1,6 +1,7 @@
+ import { crewDisplayName } from './AgentSelector'
+ import type { SearchableSelectOption } from './SearchableSelect'
+ import { i18nT } from '../i18n/t'
++import { builtinAgentDisplayName } from '../utils/agentLabel'
+ 
+ /** One row of the roster the Default-agent picker lists. */
+ export interface FolderAgentRow {
+@@ -20,7 +21,7 @@ export interface FolderAgentRow {
+  * mistake.
+  */
+ export function folderAgentOptions(agents: readonly FolderAgentRow[]): SearchableSelectOption[] {
+-  const labelOf = (a: FolderAgentRow) => (a.selection_kind === 'member' ? crewDisplayName(a) : a.name)
++  const labelOf = (a: FolderAgentRow) => (a.selection_kind === 'member' ? crewDisplayName(a) : builtinAgentDisplayName(a.name))
+   const counts = new Map<string, number>()
+   for (const a of agents) counts.set(labelOf(a), (counts.get(labelOf(a)) ?? 0) + 1)
+   return agents.map(a => {
+diff --git a/website/src/distribution.ts b/website/src/distribution.ts
+index 4ed89ac1eef7e64ef077108c8e65ee9d22ada7d2..f979389b55f85d493bc18b3692788059394135d0 100644
+--- a/website/src/distribution.ts
++++ b/website/src/distribution.ts
+@@ -13,4 +13,9 @@ export const DISTRIBUTION = {
+   communityUrl: 'https://kiro.dev/discord/',
+   /** Prefix of the environment variables users set (<prefix>_TELEMETRY_DISABLED, ...). */
+   envPrefix: 'KIROCREW',
++  /** What the dashboard calls the main agent (id `kirocrew`); '' shows the id. Display only. */
++  mainAgentLabel: '',
++  /** Shown in place of the `kirocrew` in a built-in role agent's id (`kirocrew-worker`);
++   *  '' shows the id. Display only: ids, files and routing keep `kirocrew-`. */
++  roleAgentLabelPrefix: '',
+ } as const
+diff --git a/website/src/pages/chat/ActivityViewer.tsx b/website/src/pages/chat/ActivityViewer.tsx
+index 78565b23332e9a4b77ee11c5f36215b3d07a394e..cbeaf5bae6b054bf27908a909266c21e53f4a238 100644
+--- a/website/src/pages/chat/ActivityViewer.tsx
++++ b/website/src/pages/chat/ActivityViewer.tsx
+@@ -49,6 +49,7 @@ import { fmtCredits } from '../../i18n/format'
+ import MarkdownRenderer from '../../components/MarkdownRenderer'
+ import { sanitizeLlmOutput } from '../../utils/sanitize'
+ import { findReport, type ErrorReport } from '../../utils/errorReport'
++import { builtinAgentDisplayName } from '../../utils/agentLabel'
+ 
+ const STATUS = {
+   pending: <Lock size={12} className="text-muted" />,
+@@ -318,7 +319,7 @@ function SubagentPane({ a, slot, onClick, selected }: { a: SubagentActivity; slo
+   // the same "Running Tool" with no way to tell them apart -- the same complaint
+   // the progress row had, so the same fallback answers it. This is not a redesign
+   // of the header, only a refusal to leave the recovered state anonymous.
+-  const identity = a.agent || (a.id ? `agent #${a.id.slice(-6)}` : '')
++  const identity = (a.agent && builtinAgentDisplayName(a.agent)) || (a.id ? `agent #${a.id.slice(-6)}` : '')
+   // Short, stable wave tag. Follows the `agent #…` identity chip's raw-literal
+   // convention in this file rather than a new catalog string (#759 item 4).
+   const waveTag = a.batchId ? `wave #${a.batchId.slice(-6)}` : ''
+diff --git a/website/src/pages/chat/SubagentProgressBar.tsx b/website/src/pages/chat/SubagentProgressBar.tsx
+index c2978fc608f59960bc3ad2581a3ffeebdad2db10..6032dc8d72a0c0d33c0cdc4a2518dbc13c37c12d 100644
+--- a/website/src/pages/chat/SubagentProgressBar.tsx
++++ b/website/src/pages/chat/SubagentProgressBar.tsx
+@@ -15,6 +15,7 @@ import { fmtElapsed } from '../../i18n/format'
+ import { queuedWaitText } from './subagentQueuedReason'
+ import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
+ import { useSecondClock } from '../../hooks/useSecondClock'
++import { builtinAgentDisplayName } from '../../utils/agentLabel'
+ const EMPTY_SUBAGENTS: Record<string, SubagentActivity> = {}
+ 
+ /** Max agent rows rendered in the chip — exceptions (stalled/retrying) sort
+@@ -461,7 +462,7 @@ const SubagentProgressBar = memo(function SubagentProgressBar({ slot }: { slot:
+             // rarely say which job it is.
+             const agentLabel = sanitizeLlmOutput(a.label || '')
+               || taskPreview
+-              || sanitizeLlmOutput(a.agent)
++              || sanitizeLlmOutput(a.agent ? builtinAgentDisplayName(a.agent) : '')
+               || (a.id ? `agent #${a.id.slice(-6)}` : 'agent')
+             const stoppable = a.status === 'running' || a.status === 'tool'
+             return (
+diff --git a/website/src/test/ActivityViewer.test.tsx b/website/src/test/ActivityViewer.test.tsx
+index 92470a37b8000b112e48eb78f425df4af1f6327b..8b2ca19b99cf95f1301be50fd8f959f6790a3e89 100644
+--- a/website/src/test/ActivityViewer.test.tsx
++++ b/website/src/test/ActivityViewer.test.tsx
+@@ -61,6 +61,7 @@ vi.mock('../components/MarkdownPanel', async () => {
+ import ActivityViewer from '../pages/chat/ActivityViewer'
+ import { api } from '../api/client'
+ import { __resetPanelTabs } from '../hooks/usePanelTabs'
++import { builtinAgentDisplayName } from '../utils/agentLabel'
+ 
+ function wrapper({ children }: { children: React.ReactNode }) {
+   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+@@ -665,7 +666,8 @@ describe('ActivityViewer — Artifacts tab', () => {
+     // Agent chip: yields BEFORE the status label (weighted shrink) and capped,
+     // so a long agent name can neither wrap nor starve the label, the clock and
+     // the Cancel button.
+-    const chip = screen.getByText('kirocrew')
++    // The chip shows the agent's display label (a distribution may rename `kirocrew`).
++    const chip = screen.getByText(builtinAgentDisplayName('kirocrew'))
+     expect(chip.className).toContain('shrink-[3]')
+     expect(chip.className).toContain('truncate')
+     expect(chip.className).toContain('min-w-0')
+diff --git a/website/src/test/CrewChatWindow.test.tsx b/website/src/test/CrewChatWindow.test.tsx
+index cb7818df1b641a416b120d4d303ca8a20e9b8374..9ef3c988d55ebac024b15c2b0616ec1afaeface9 100644
+--- a/website/src/test/CrewChatWindow.test.tsx
++++ b/website/src/test/CrewChatWindow.test.tsx
+@@ -71,6 +71,7 @@ import {
+   capsRetryInterval,
+ } from '../pages/chat/crew-window/crewWindowStore'
+ import { crewModePreviewOn } from './crewModePreview'
++import { builtinAgentDisplayName } from '../utils/agentLabel'
+ 
+ class FakeEventSource {
+   static all: FakeEventSource[] = []
+@@ -1269,7 +1270,7 @@ describe('CrewChatWindow', () => {
+ 
+     it('marks an agent-less peer slot as the PEER\'s default', async () => {
+       renderWindow()
+-      expect(await screen.findByRole('button', { name: /kirocrew/ }, PEER_ROW_WAIT)).toHaveTextContent('kirocrew · default')
++      expect(await screen.findByRole('button', { name: /kirocrew/ }, PEER_ROW_WAIT)).toHaveTextContent(`${builtinAgentDisplayName('kirocrew')} · default`)
+     })
+ 
+     it('switches the agent on the PEER\'s slot, never this machine\'s', async () => {
+diff --git a/website/src/utils/agentLabel.distribution.test.ts b/website/src/utils/agentLabel.distribution.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..65894f4551cdeb12b7429430e7cc2283e6a10cc4
+--- /dev/null
++++ b/website/src/utils/agentLabel.distribution.test.ts
+@@ -0,0 +1,54 @@
++/**
++ * A distribution may show the built-in agents under its own names
++ * (`DISTRIBUTION.mainAgentLabel`, `DISTRIBUTION.roleAgentLabelPrefix`). Display
++ * only: the ids, and every name that is not a built-in id, stay as they are.
++ */
++import { afterEach, beforeEach, describe, expect, it } from 'vitest'
++import i18next from 'i18next'
++import { DISTRIBUTION } from '../distribution'
++import { agentOrDefaultLabel, builtinAgentDisplayName } from './agentLabel'
++import { templateDisplayName } from '../components/crew/builtFromName'
++import '../i18n/all'
++
++type Mutable = { mainAgentLabel: string; roleAgentLabelPrefix: string }
++const dist = DISTRIBUTION as unknown as Mutable
++const saved = { ...dist }
++
++function label(main: string, prefix: string) {
++  dist.mainAgentLabel = main
++  dist.roleAgentLabelPrefix = prefix
++}
++
++describe('built-in agent labels from the distribution', () => {
++  beforeEach(async () => { await i18next.changeLanguage('en') })
++  afterEach(() => { label(saved.mainAgentLabel, saved.roleAgentLabelPrefix) })
++
++  it('shows the ids when the distribution names nothing', () => {
++    label('', '')
++    expect(builtinAgentDisplayName('kirocrew')).toBe('kirocrew')
++    expect(builtinAgentDisplayName('kirocrew-worker')).toBe('kirocrew-worker')
++  })
++
++  it('shows the main agent under its label', () => {
++    label('DevOps', '')
++    expect(builtinAgentDisplayName('kirocrew')).toBe('DevOps')
++    expect(agentOrDefaultLabel('', 'kirocrew')).toBe('DevOps · default')
++    expect(templateDisplayName('kirocrew')).toContain('DevOps')
++  })
++
++  it('shows the role agents under the prefix', () => {
++    label('', 'devteam')
++    expect(builtinAgentDisplayName('kirocrew-worker')).toBe('devteam-worker')
++    expect(builtinAgentDisplayName('kirocrew-mate-conductor')).toBe('devteam-mate-conductor')
++    expect(builtinAgentDisplayName('kirocrew-team-lead')).toBe('devteam-team-lead')
++  })
++
++  it('keeps the conductor label and every other name', () => {
++    label('DevOps', 'devteam')
++    expect(builtinAgentDisplayName('kirocrew-conductor')).toBe('Conductor')
++    expect(builtinAgentDisplayName('kirocrew-custom')).toBe('kirocrew-custom')
++    expect(builtinAgentDisplayName('my-reviewer')).toBe('my-reviewer')
++    // A crewmate that shares a built-in id keeps its name where the kind is known.
++    expect(agentOrDefaultLabel('kirocrew-worker', 'kirocrew', 'member')).toBe('kirocrew-worker')
++  })
++})
+diff --git a/website/src/utils/agentLabel.test.ts b/website/src/utils/agentLabel.test.ts
+index e215c2e6f0868735cca03870551c698f78d475ff..5b78e08feeda9d0e4c045f18c96b156dd011341f 100644
+--- a/website/src/utils/agentLabel.test.ts
++++ b/website/src/utils/agentLabel.test.ts
+@@ -32,7 +32,8 @@ describe('agentOrDefaultLabel — built-in display names (#21531)', () => {
+ 
+   it('names the conductor when it is the inherited default template', () => {
+     expect(agentOrDefaultLabel(undefined, 'kirocrew-conductor')).toBe('Conductor · default')
+-    expect(agentOrDefaultLabel(undefined, 'kirocrew')).toBe('kirocrew · default')
++    // The main agent reads under the distribution's label (`kirocrew` upstream).
++    expect(agentOrDefaultLabel(undefined, 'kirocrew')).toBe(`${builtinAgentDisplayName('kirocrew')} · default`)
+   })
+ 
+   it('translates the display name through the locale catalogs', async () => {
+diff --git a/website/src/utils/agentLabel.ts b/website/src/utils/agentLabel.ts
+index f30d374bd3b541767f6f3aa1a985b8832068be66..b5ac65e0b52696bd03beda5cc67c6b1fe81eeb69 100644
+--- a/website/src/utils/agentLabel.ts
++++ b/website/src/utils/agentLabel.ts
+@@ -1,5 +1,6 @@
+ import { i18nT } from '../i18n/t'
+ import type { MemorySource } from '../lib/agentMemorySource'
++import { DISTRIBUTION } from '../distribution'
+ 
+ /**
+  * An agent label marked with the memory it runs on, for a session whose agent
+@@ -59,6 +60,24 @@ export function agentOrDefaultLabel(
+ export function builtinAgentDisplayName(name: string): string {
+   switch (name) {
+     case 'kirocrew-conductor': return i18nT('components.agentLabel.builtin_conductor')
+-    default: return name
+   }
++  // A distribution may name the built-in agents its own way (`_distribution`).
++  if (name === MAIN_AGENT_ID) return DISTRIBUTION.mainAgentLabel || name
++  if (DISTRIBUTION.roleAgentLabelPrefix && BUILTIN_ROLE_AGENT_IDS.has(name)) {
++    return `${DISTRIBUTION.roleAgentLabelPrefix}-${name.slice(ROLE_AGENT_ID_PREFIX.length)}`
++  }
++  return name
+ }
++
++/** The main agent's id (`agent_files.AGENT_FILENAME`'s stem). */
++const MAIN_AGENT_ID = 'kirocrew'
++const ROLE_AGENT_ID_PREFIX = 'kirocrew-'
++/** The role agents Crew writes (`agent_files.OWNED_KIRO_AGENT_FILES` and the mate
++ *  service specs): exact ids, so a user's own `kirocrew-custom` keeps its name. */
++const BUILTIN_ROLE_AGENT_IDS: ReadonlySet<string> = new Set(
++  [
++    'lite', 'guest', 'conductor', 'pipeline-conductor', 'ledger-conductor', 'security-conductor',
++    'worker', 'mate-conductor', 'mate-worker', 'dashboard-author', 'knowledge', 'research',
++    'team-lead', 'heartbeat', 'dashboard-manager',
++  ].map(role => `${ROLE_AGENT_ID_PREFIX}${role}`),
++)

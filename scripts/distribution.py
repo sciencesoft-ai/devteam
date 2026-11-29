@@ -55,6 +55,10 @@ feedback = conf("FEEDBACK_ENDPOINT").rstrip("/")
 community = os.environ.get("COMMUNITY_URL", "").strip()
 selectable = os.environ.get("SELECTABLE_AGENTS", "").split()
 kiro_dir = os.environ.get("KIRO_DIR", "").strip()
+main_agent_label = os.environ.get("ASSISTANT_NAME", "").strip()
+agent_label_prefix = os.environ.get("AGENT_LABEL_PREFIX", "").strip()
+if agent_label_prefix and not re.fullmatch(r"[a-z][a-z0-9]*", agent_label_prefix):
+    fail(f"AGENT_LABEL_PREFIX {agent_label_prefix!r}: lowercase letters and digits, or empty")
 
 if not re.fullmatch(r"[a-z][a-z0-9-]{1,30}", cli):
     fail(f"CLI_NAME {cli!r}: use lowercase letters, digits and '-'")
@@ -166,6 +170,10 @@ def write_ts(path: Path) -> None:
         f"  communityUrl: {js(community)},\n"
         "  /** Prefix of the environment variables users set (<prefix>_TELEMETRY_DISABLED, ...). */\n"
         f"  envPrefix: {js(env_prefix)},\n"
+        "  /** What the dashboard calls the main agent (id `kirocrew`); '' shows the id. Display only. */\n"
+        f"  mainAgentLabel: {js(main_agent_label)},\n"
+        "  /** Shown in place of the `kirocrew` in a built-in role agent's id; '' shows the id. */\n"
+        f"  roleAgentLabelPrefix: {js(agent_label_prefix)},\n"
         "} as const\n",
         encoding="utf-8",
         newline="",

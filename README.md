@@ -103,6 +103,8 @@ The **pip / `install.sh` install** bundles nothing, so those machines also need 
 
 The dashboard's agent panel names whichever part is missing. A dedicated DevTeam agent ("DevOps") is planned separately.
 
+**Agent names in the dashboard.** The main agent shows as **DevOps** (`ASSISTANT_NAME`) and the role agents Crew writes for its own features as `devteam-worker`, `devteam-lite`, `devteam-team-lead`, ... (`AGENT_LABEL_PREFIX`) in the agent pickers, the chat header and sidebar, schedules, the crew editor and sub-agent rows (patch `0100`). This is display only: the ids, the spec files in `~/.devteam/kiro/agents/` (`kirocrew.json`, `kirocrew-worker.json`, ...), the CLI, logs and channels keep upstream's names, so nothing is migrated and upstream code that matches on the ids keeps working. The conductor keeps upstream's label, "Conductor".
+
 ## User-visible text
 
 `scripts/rewrite_strings.py` runs at the end of `prepare.sh`. It rewrites only text people read: string literals (never comments, docstrings or identifiers), dashboard catalog values in all 12 languages, HTML pages, the installer and the install scripts.
