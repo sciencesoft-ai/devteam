@@ -109,6 +109,8 @@ The dashboard's agent panel names whichever part is missing. A dedicated DevTeam
 
 `scripts/rewrite_strings.py` runs at the end of `prepare.sh`. It rewrites only text people read: string literals (never comments, docstrings or identifiers), dashboard catalog values in all 12 languages, HTML pages, the installer and the install scripts.
 
+It also rewrites the string and regex literals of the dashboard's own tests (`*.test.ts(x)`), so they check DevTeam's text instead of failing on upstream's. That pass uses the product-name rules, the link rules except the bare `kirodotdev/KiroCrew` path, and the CLI rule only for `kirocrew <word>` hints the dashboard itself shows. Tests that use the product name as data are listed in `DASHBOARD_TEST_SKIP` and left alone.
+
 | What | Becomes | Where it's defined |
 |---|---|---|
 | "Kiro Crew" / "KiroCrew" in prose | `PRODUCT_NAME` | `rebrand/strings-rules.json` |
