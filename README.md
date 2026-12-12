@@ -101,7 +101,9 @@ The bundled adapter is the backend's last choice: an adapter the user installed 
 
 The **pip / `install.sh` install** bundles nothing, so those machines also need Node.js 22 or later and `npm i -g @agentclientprotocol/claude-agent-acp`.
 
-The dashboard's agent panel names whichever part is missing. A dedicated DevTeam agent ("DevOps") is planned separately.
+The dashboard's agent panel names whichever part is missing.
+
+**The devops agent.** Every rebuild of Crew's main agent spec also writes `~/.devteam/kiro/agents/devops.json`: the same spec (prompt, tools, grants, MCP servers) with only its name changed (`MAIN_AGENT_COPY`, patch `0110`). New chats run it by default, because `agent.default_agent` defaults to `devops` on a new install. Like `kirocrew.json`, the file is managed: Crew rewrites it, so change the agent through Crew's settings, not by editing the file. An existing install keeps its own `agent.default_agent`; set it to `devops` there to switch.
 
 ## User-visible text
 

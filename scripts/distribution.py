@@ -55,6 +55,7 @@ feedback = conf("FEEDBACK_ENDPOINT").rstrip("/")
 community = os.environ.get("COMMUNITY_URL", "").strip()
 selectable = os.environ.get("SELECTABLE_AGENTS", "").split()
 kiro_dir = os.environ.get("KIRO_DIR", "").strip()
+main_copy = os.environ.get("MAIN_AGENT_COPY", "").strip()
 
 if not re.fullmatch(r"[a-z][a-z0-9-]{1,30}", cli):
     fail(f"CLI_NAME {cli!r}: use lowercase letters, digits and '-'")
@@ -76,6 +77,14 @@ for name in selectable:
         fail(f"SELECTABLE_AGENTS {name!r}: each one of {', '.join(BACKENDS)}")
 if selectable and agent not in selectable:
     fail(f"DEFAULT_AGENT {agent!r} must be one of SELECTABLE_AGENTS {selectable}")
+# Not a name Crew writes or reserves itself: its own specs (kirocrew*), the plain
+# chat and first crewmate rows, and the KAS engine's ids.
+if main_copy and (
+    not re.fullmatch(r"[a-z][a-z0-9-]{1,40}", main_copy)
+    or main_copy.startswith("kirocrew")
+    or main_copy in ("default", "mate", "vibe", "spec", "quick-spec", "bug-fix", "plan", "autonomous")
+):
+    fail(f"MAIN_AGENT_COPY {main_copy!r}: lowercase letters, digits and '-', not a Crew name")
 if not re.fullmatch(r"[a-z][a-z0-9+.-]*", scheme):
     fail(f"URL_SCHEME {scheme!r} is not a valid URL scheme")
 for name, value in (("SERVICE_NAME", service), ("DESKTOP_PACKAGE_NAME", desktop_pkg)):
@@ -104,6 +113,7 @@ py_values = {
     "DEFAULT_PORT": port,
     "DEFAULT_ACP_BACKEND": BACKENDS[agent],
     "SELECTABLE_ACP_BACKENDS": tuple(dict.fromkeys(BACKENDS[a] for a in selectable)),
+    "MAIN_AGENT_COPY": main_copy,
     "URL_SCHEME": scheme,
     "SERVICE_NAME": service,
     "LAUNCHD_LABEL": f"dev.{service}.gateway",
@@ -251,9 +261,21 @@ edit_text(ROOT / "config-baseline.json", "https://d175o3ylxqum0e.cloudfront.net"
 # ... and its help text names the telemetry opt-out variable (patch 0030).
 edit_text(ROOT / "config-baseline.json", "KIROCREW_TELEMETRY_DISABLED", f"{env_prefix}_TELEMETRY_DISABLED")
 edit_text(ROOT / "config-baseline.json", "non-default KIROCREW_HOME", f"non-default {env_prefix}_HOME")
+# ... and agent.default_agent's default, which is MAIN_AGENT_COPY (patch 0110).
+if main_copy:
+    _baseline = ROOT / "config-baseline.json"
+    _text, _n = re.subn(
+        r'("path": "agent\.default_agent",[^{}]*?"defaultValue": )""',
+        lambda m: m.group(1) + json.dumps(main_copy),
+        _baseline.read_text(encoding="utf-8"),
+        count=1,
+    )
+    if _n != 1:
+        fail("config-baseline.json: agent.default_agent's defaultValue not found")
+    _baseline.write_text(_text, encoding="utf-8", newline="")
 
 print(f"  identity: {product} | cli {cli} | home ~/{'/'.join(parts)} | port {port} | "
       f"kiro dir {('~/' + '/'.join(parts + kiro_parts)) if kiro_parts else '~/.kiro'} | "
-      f"agent {agent} | scheme {scheme}:// | service {service} | desktop {desktop_pkg} | "
+      f"agent {agent} | default agent {main_copy or '(upstream)'} | scheme {scheme}:// | service {service} | desktop {desktop_pkg} | "
       f"env {env_prefix}_HOME/_PORT/_TELEMETRY_DISABLED |telemetry {telemetry} | feedback {feedback} | "
       f"community {community or '(hidden)'}")
