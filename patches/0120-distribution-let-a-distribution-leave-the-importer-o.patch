@@ -1,0 +1,207 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Serge A. Salamanka" <ssalamanka@scnsoft.com>
+Date: Fri, 25 Dec 2026 09:45:59 +0200
+Subject: [PATCH] distribution: let a distribution leave the importer out of
+ first run
+
+`DISTRIBUTION.firstRunImport` (default true) decides whether first run
+opens on the foreign-agent importer. When false, the import chapter
+counts as done for the chapter order, so a fresh install opens on
+Privacy and never scans for another agent's setup, and `/onboarding`
+replays the tour alone. The Settings entry still opens the importer,
+and the server-side `import_onboarded` flag is left as it is.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+diff --git a/docs/system-specs/modules/onboarding-import.md b/docs/system-specs/modules/onboarding-import.md
+index f4b977808aa5810785f03a70ae9af8dcfc9ee1ba..70191cad602b9e8345723818c0f7f14ee554465f 100644
+--- a/docs/system-specs/modules/onboarding-import.md
++++ b/docs/system-specs/modules/onboarding-import.md
+@@ -13,6 +13,12 @@ replays all of first run, and its empty import step still ends by itself. The
+ host chooses in `website/src/shell/boot/firstRun.tsx` (`keepEmptyImport`) and
+ passes it to `AgentImportFlow` as `keepOpenWhenEmpty`.
+ 
++A distribution can leave the importer out of first run by setting
++`DISTRIBUTION.firstRunImport` (`website/src/distribution.ts`) to false. First run
++then counts the import chapter as done and opens on Privacy, no scan runs, and
++`/onboarding` replays the tour alone. The Settings entry still opens the
++importer. Upstream keeps it true.
++
+ The module is a **projection**, not a mirror: it reads a foreign layout and
+ writes only into Kiro Crew's own containers through Kiro Crew's own APIs. It never
+ invents a storage format, never writes a file Kiro Crew does not otherwise read,
+diff --git a/website/src/distribution.ts b/website/src/distribution.ts
+index 4ed89ac1eef7e64ef077108c8e65ee9d22ada7d2..e3f019fd743573720369f04b3b98b41a64c07cff 100644
+--- a/website/src/distribution.ts
++++ b/website/src/distribution.ts
+@@ -13,4 +13,6 @@ export const DISTRIBUTION = {
+   communityUrl: 'https://kiro.dev/discord/',
+   /** Prefix of the environment variables users set (<prefix>_TELEMETRY_DISABLED, ...). */
+   envPrefix: 'KIROCREW',
++  /** First run opens on the foreign-agent importer; false starts it at Privacy. */
++  firstRunImport: true as boolean,
+ } as const
+diff --git a/website/src/pages/chat/ChatInput.tsx b/website/src/pages/chat/ChatInput.tsx
+index e2e4484e66232b82e86cdd52519f34ec080226f3..fd75cf2a8d69df4e455f82d06bd595fb8db78ea0 100644
+--- a/website/src/pages/chat/ChatInput.tsx
++++ b/website/src/pages/chat/ChatInput.tsx
+@@ -9,6 +9,7 @@ import { sideTurnWire } from './sideTurnWire'
+ import type { AppDispatch, RootState } from '../../store'
+ import { performAgentSlotSwitch } from '../../lib/agentSwitch'
+ import { agentSwitchFailureMessage } from '../../utils/agentSwitchFeedback'
++import { DISTRIBUTION } from '../../distribution'
+ 
+ /** `failed` marks a command that was recognized but could not run (no slot,
+  *  side-open rejected, side-turn rejected — e.g. 409 while a side turn is in
+@@ -121,9 +122,12 @@ export async function interceptSlashCommand(
+   // Client-only command: replay the import gate, then the feature tour.
+   // The App shell reads continueOnboarding while AgentImportFlow handles the
+   // same event, so Settings can replay only the importer with a plain Event.
++  // A distribution that leaves the importer out of first run replays the tour alone.
+   if (trimmed === '/onboarding') {
+     window.dispatchEvent(
+-      new CustomEvent('mc-start-import', { detail: { continueOnboarding: true } }),
++      DISTRIBUTION.firstRunImport
++        ? new CustomEvent('mc-start-import', { detail: { continueOnboarding: true } })
++        : new Event('mc-start-onboarding'),
+     )
+     return { intercepted: true }
+   }
+diff --git a/website/src/shell/boot/firstRun.tsx b/website/src/shell/boot/firstRun.tsx
+index 5e2aaf22ae5d735980fd4721467c7fa90f760409..a05e7ab39e47932a15e8bfbb824f1767a2c059e7 100644
+--- a/website/src/shell/boot/firstRun.tsx
++++ b/website/src/shell/boot/firstRun.tsx
+@@ -3,6 +3,7 @@ import OnboardingFlow from '../../components/OnboardingFlow'
+ import AgentImportFlow from '../../components/AgentImportFlow'
+ import PrivacyChapter from '../../components/PrivacyChapter'
+ import { OnboardingShellHost } from '../../components/OnboardingChapterShell'
++import { DISTRIBUTION } from '../../distribution'
+ 
+ /** The completion flags and writers `useTheme` owns, read afresh every render. */
+ interface FirstRunFlags {
+@@ -18,13 +19,18 @@ interface FirstRunFlags {
+  * Customize tour. Derived from the completion flags on every
+  * change, so the hand-offs below and the derive effect cannot disagree.
+  */
+-export function useFirstRunChapters({ onboarded, importOnboarded, privacyAcked, themeBootReady, markOnboarded }: FirstRunFlags) {
++export function useFirstRunChapters({ onboarded, importOnboarded: importChapterDone, privacyAcked, themeBootReady, markOnboarded }: FirstRunFlags) {
++  // A distribution that leaves the importer out of first run counts its chapter
++  // as done, so first run opens on Privacy. The importer stays reachable from
++  // Settings through the `mc-start-import` replay below.
++  const importOnboarded = importChapterDone || !DISTRIBUTION.firstRunImport
+   // The E2E Playwright suite depends on this onboarding gate: playwright/auth.setup.ts
+   // seeds localStorage['mc-onboarded']='1' so the first-run "Choose your look" modal
+   // never overlays the shell and intercepts every spec's interactions. If this flag is
+   // renamed or the modal moves off localStorage, update auth.setup.ts to match.
+   const locallyImportOnboarded =
+-    !!localStorage.getItem('mc-import-onboarded') || !!localStorage.getItem('mc-onboarded')
++    !DISTRIBUTION.firstRunImport
++    || !!localStorage.getItem('mc-import-onboarded') || !!localStorage.getItem('mc-onboarded')
+   // Mirrors `privacyAcked`'s own seed in useTheme. The tour's seed below MUST
+   // consult it: a tree whose import chapter was completed by a build that
+   // predates the Privacy chapter has `mc-import-onboarded` set and no
+diff --git a/website/src/test/App.firstRunWithoutImport.test.tsx b/website/src/test/App.firstRunWithoutImport.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..392613826cc1873ff0989b78ab162ed795f4e420
+--- /dev/null
++++ b/website/src/test/App.firstRunWithoutImport.test.tsx
+@@ -0,0 +1,99 @@
++/**
++ * A distribution that sets `DISTRIBUTION.firstRunImport` to false leaves the
++ * foreign-agent importer out of first run: a fresh install opens on Privacy,
++ * never scans for another agent's setup, and `/onboarding` replays the tour
++ * alone. The importer stays reachable from Settings.
++ */
++import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
++import { act, screen } from '@testing-library/react'
++import type { ReactNode } from 'react'
++
++vi.mock('../distribution', async importOriginal => {
++  const actual = await importOriginal<typeof import('../distribution')>()
++  return { DISTRIBUTION: { ...actual.DISTRIBUTION, firstRunImport: false } }
++})
++
++const themeState = {
++  colorTheme: 'kiro',
++  theme: 'dark' as const,
++  mode: 'dark' as const,
++  onboarded: false,
++  importOnboarded: false,
++  privacyAcked: false,
++  crewmatesOnboarded: true,
++  crewmatesFlowSeen: true,
++  themeBootReady: true,
++  themes: [],
++  markOnboarded: vi.fn(),
++  markImportOnboarded: vi.fn(),
++  markPrivacyAcked: vi.fn(),
++  markCrewmatesOnboarded: vi.fn(),
++  setColorTheme: vi.fn(),
++  setMode: vi.fn(),
++}
++
++vi.mock('../hooks/useTheme', () => ({
++  useTheme: () => themeState,
++  ThemeProvider: ({ children }: { children: ReactNode }) => children,
++}))
++
++vi.mock('../pages/ChatPage', () => ({ default: () => <div data-testid="chat-page">ChatPage</div> }))
++vi.mock('../pages/SystemPage', () => ({ default: () => null }))
++vi.mock('../pages/ProjectsPage', () => ({ default: () => null }))
++vi.mock('../pages/LogsPage', () => ({ default: () => null }))
++vi.mock('../pages/KiroCrewAgentsPage', () => ({ default: () => null }))
++
++import { api } from '../api/client'
++import { interceptSlashCommand } from '../pages/chat/ChatInput'
++import { createTestStore, renderWithProviders } from './helpers'
++import App from '../App'
++
++const CHAIN_WAIT = { timeout: 5000 }
++
++beforeEach(() => {
++  themeState.onboarded = false
++  themeState.importOnboarded = false
++  themeState.privacyAcked = false
++  vi.spyOn(api, 'onboardingImportScan').mockResolvedValue({ sources: [], skipped: [], merge_only: true })
++  vi.spyOn(api, 'onboardingImportState').mockResolvedValue({ ok: true })
++})
++
++afterEach(() => {
++  vi.restoreAllMocks()
++})
++
++describe('first run without the import chapter', () => {
++  it('opens on Privacy and never scans for another agent', async () => {
++    renderWithProviders(<App />, { route: '/chat' })
++
++    expect(await screen.findByRole('heading', { name: 'Privacy' }, CHAIN_WAIT)).toBeInTheDocument()
++    expect(api.onboardingImportScan).not.toHaveBeenCalled()
++    expect(themeState.markImportOnboarded).not.toHaveBeenCalled()
++  })
++
++  it('still opens the importer from Settings', async () => {
++    themeState.onboarded = true
++    themeState.privacyAcked = true
++    renderWithProviders(<App />, { route: '/chat' })
++    act(() => { window.dispatchEvent(new Event('mc-start-import')) })
++
++    expect(await screen.findByRole('heading', { name: 'No supported setup found' }, CHAIN_WAIT)).toBeInTheDocument()
++    expect(api.onboardingImportScan).toHaveBeenCalledOnce()
++  })
++
++  it('replays the tour alone on /onboarding', async () => {
++    const importListener = vi.fn()
++    const tourListener = vi.fn()
++    window.addEventListener('mc-start-import', importListener)
++    window.addEventListener('mc-start-onboarding', tourListener)
++    try {
++      const result = await interceptSlashCommand('/onboarding', null, createTestStore().dispatch)
++      expect(result.intercepted).toBe(true)
++      expect(importListener).not.toHaveBeenCalled()
++      expect(tourListener).toHaveBeenCalledOnce()
++    } finally {
++      window.removeEventListener('mc-start-import', importListener)
++      window.removeEventListener('mc-start-onboarding', tourListener)
++    }
++  })
++})

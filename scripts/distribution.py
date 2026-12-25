@@ -56,6 +56,7 @@ community = os.environ.get("COMMUNITY_URL", "").strip()
 selectable = os.environ.get("SELECTABLE_AGENTS", "").split()
 kiro_dir = os.environ.get("KIRO_DIR", "").strip()
 main_copy = os.environ.get("MAIN_AGENT_COPY", "").strip()
+first_run_import = os.environ.get("FIRST_RUN_IMPORT", "1").strip() or "1"
 
 if not re.fullmatch(r"[a-z][a-z0-9-]{1,30}", cli):
     fail(f"CLI_NAME {cli!r}: use lowercase letters, digits and '-'")
@@ -96,6 +97,8 @@ if not re.fullmatch(r"[A-Z][A-Z0-9_]{1,30}", env_prefix) or env_prefix == "KIROC
 for name, value in (("TELEMETRY_ENDPOINT", telemetry), ("FEEDBACK_ENDPOINT", feedback)):
     if not value.startswith("https://"):
         fail(f"{name} {value!r} must be an https:// URL")
+if first_run_import not in ("0", "1"):
+    fail(f"FIRST_RUN_IMPORT {first_run_import!r} must be 0 or 1")
 if community and not community.startswith("https://"):
     fail(f"COMMUNITY_URL {community!r} must be an https:// URL or empty")
 
@@ -176,6 +179,8 @@ def write_ts(path: Path) -> None:
         f"  communityUrl: {js(community)},\n"
         "  /** Prefix of the environment variables users set (<prefix>_TELEMETRY_DISABLED, ...). */\n"
         f"  envPrefix: {js(env_prefix)},\n"
+        "  /** First run opens on the foreign-agent importer; false starts it at Privacy. */\n"
+        f"  firstRunImport: {'true' if first_run_import == '1' else 'false'} as boolean,\n"
         "} as const\n",
         encoding="utf-8",
         newline="",
@@ -278,4 +283,4 @@ print(f"  identity: {product} | cli {cli} | home ~/{'/'.join(parts)} | port {por
       f"kiro dir {('~/' + '/'.join(parts + kiro_parts)) if kiro_parts else '~/.kiro'} | "
       f"agent {agent} | default agent {main_copy or '(upstream)'} | scheme {scheme}:// | service {service} | desktop {desktop_pkg} | "
       f"env {env_prefix}_HOME/_PORT/_TELEMETRY_DISABLED |telemetry {telemetry} | feedback {feedback} | "
-      f"community {community or '(hidden)'}")
+      f"community {community or '(hidden)'} | first-run import {'on' if first_run_import == '1' else 'off'}")

@@ -105,6 +105,8 @@ The dashboard's agent panel names whichever part is missing.
 
 **The devops agent.** Every rebuild of Crew's main agent spec also writes `~/.devteam/kiro/agents/devops.json`: the same spec (prompt, tools, grants, MCP servers) with only its name changed (`MAIN_AGENT_COPY`, patch `0110`). New chats run it by default, because `agent.default_agent` defaults to `devops` on a new install. Like `kirocrew.json`, the file is managed: Crew rewrites it, so change the agent through Crew's settings, not by editing the file. An existing install keeps its own `agent.default_agent`; set it to `devops` there to switch.
 
+**First run without the importer.** First run opens on Privacy, then the Customize tour. It skips the screen that scans for another agent's setup (Claude Code, Codex, Gemini, ...) and offers to import it (`FIRST_RUN_IMPORT="0"`, patch `0120`). `/onboarding` replays the tour alone. The importer is still in Settings.
+
 ## User-visible text
 
 `scripts/rewrite_strings.py` runs at the end of `prepare.sh`. It rewrites only text people read: string literals (never comments, docstrings or identifiers), dashboard catalog values in all 12 languages, HTML pages, the installer and the install scripts.
