@@ -53,6 +53,10 @@ env_prefix = conf("ENV_PREFIX")
 telemetry = conf("TELEMETRY_ENDPOINT").rstrip("/")
 feedback = conf("FEEDBACK_ENDPOINT").rstrip("/")
 community = os.environ.get("COMMUNITY_URL", "").strip()
+selectable = os.environ.get("SELECTABLE_AGENTS", "").split()
+kiro_dir = os.environ.get("KIRO_DIR", "").strip()
+main_copy = os.environ.get("MAIN_AGENT_COPY", "").strip()
+first_run_import = os.environ.get("FIRST_RUN_IMPORT", "1").strip() or "1"
 
 if not re.fullmatch(r"[a-z][a-z0-9-]{1,30}", cli):
     fail(f"CLI_NAME {cli!r}: use lowercase letters, digits and '-'")
@@ -61,11 +65,27 @@ if not data_home.startswith("~/"):
 parts = tuple(p for p in data_home[2:].split("/") if p)
 if not parts or any(p in (".", "..") for p in parts):
     fail(f"DATA_HOME {data_home!r} is not a plain path under ~")
+kiro_parts = tuple(p for p in kiro_dir.split("/") if p)
+if kiro_dir and (kiro_dir.startswith(("/", "~")) or any(p in (".", "..") for p in kiro_parts)):
+    fail(f"KIRO_DIR {kiro_dir!r} must be a plain relative folder of DATA_HOME, or empty")
 if not port_raw.isdigit() or not 1024 <= int(port_raw) <= 65535:
     fail(f"GATEWAY_PORT {port_raw!r} must be 1024-65535")
 port = int(port_raw)
 if agent not in BACKENDS:
     fail(f"DEFAULT_AGENT {agent!r}: one of {', '.join(BACKENDS)}")
+for name in selectable:
+    if name not in BACKENDS:
+        fail(f"SELECTABLE_AGENTS {name!r}: each one of {', '.join(BACKENDS)}")
+if selectable and agent not in selectable:
+    fail(f"DEFAULT_AGENT {agent!r} must be one of SELECTABLE_AGENTS {selectable}")
+# Not a name Crew writes or reserves itself: its own specs (kirocrew*), the plain
+# chat and first crewmate rows, and the KAS engine's ids.
+if main_copy and (
+    not re.fullmatch(r"[a-z][a-z0-9-]{1,40}", main_copy)
+    or main_copy.startswith("kirocrew")
+    or main_copy in ("default", "mate", "vibe", "spec", "quick-spec", "bug-fix", "plan", "autonomous")
+):
+    fail(f"MAIN_AGENT_COPY {main_copy!r}: lowercase letters, digits and '-', not a Crew name")
 if not re.fullmatch(r"[a-z][a-z0-9+.-]*", scheme):
     fail(f"URL_SCHEME {scheme!r} is not a valid URL scheme")
 for name, value in (("SERVICE_NAME", service), ("DESKTOP_PACKAGE_NAME", desktop_pkg)):
@@ -77,6 +97,8 @@ if not re.fullmatch(r"[A-Z][A-Z0-9_]{1,30}", env_prefix) or env_prefix == "KIROC
 for name, value in (("TELEMETRY_ENDPOINT", telemetry), ("FEEDBACK_ENDPOINT", feedback)):
     if not value.startswith("https://"):
         fail(f"{name} {value!r} must be an https:// URL")
+if first_run_import not in ("0", "1"):
+    fail(f"FIRST_RUN_IMPORT {first_run_import!r} must be 0 or 1")
 if community and not community.startswith("https://"):
     fail(f"COMMUNITY_URL {community!r} must be an https:// URL or empty")
 
@@ -85,6 +107,7 @@ py_values = {
     "PRODUCT_NAME": product,
     "CLI_NAME": cli,
     "DATA_HOME_PARTS": parts,
+    "KIRO_HOME_PARTS": kiro_parts,
     # A name that never exists: DevTeam must never migrate another product's data.
     "LEGACY_HOME_NAME": f".{leaf}-no-legacy-home",
     "RECOVERY_BREADCRUMB_NAME": f".{leaf}.breadcrumb",
@@ -92,6 +115,8 @@ py_values = {
     "ENV_PREFIX": env_prefix,
     "DEFAULT_PORT": port,
     "DEFAULT_ACP_BACKEND": BACKENDS[agent],
+    "SELECTABLE_ACP_BACKENDS": tuple(dict.fromkeys(BACKENDS[a] for a in selectable)),
+    "MAIN_AGENT_COPY": main_copy,
     "URL_SCHEME": scheme,
     "SERVICE_NAME": service,
     "LAUNCHD_LABEL": f"dev.{service}.gateway",
@@ -154,6 +179,8 @@ def write_ts(path: Path) -> None:
         f"  communityUrl: {js(community)},\n"
         "  /** Prefix of the environment variables users set (<prefix>_TELEMETRY_DISABLED, ...). */\n"
         f"  envPrefix: {js(env_prefix)},\n"
+        "  /** First run opens on the foreign-agent importer; false starts it at Privacy. */\n"
+        f"  firstRunImport: {'true' if first_run_import == '1' else 'false'} as boolean,\n"
         "} as const\n",
         encoding="utf-8",
         newline="",
@@ -239,8 +266,21 @@ edit_text(ROOT / "config-baseline.json", "https://d175o3ylxqum0e.cloudfront.net"
 # ... and its help text names the telemetry opt-out variable (patch 0030).
 edit_text(ROOT / "config-baseline.json", "KIROCREW_TELEMETRY_DISABLED", f"{env_prefix}_TELEMETRY_DISABLED")
 edit_text(ROOT / "config-baseline.json", "non-default KIROCREW_HOME", f"non-default {env_prefix}_HOME")
+# ... and agent.default_agent's default, which is MAIN_AGENT_COPY (patch 0110).
+if main_copy:
+    _baseline = ROOT / "config-baseline.json"
+    _text, _n = re.subn(
+        r'("path": "agent\.default_agent",[^{}]*?"defaultValue": )""',
+        lambda m: m.group(1) + json.dumps(main_copy),
+        _baseline.read_text(encoding="utf-8"),
+        count=1,
+    )
+    if _n != 1:
+        fail("config-baseline.json: agent.default_agent's defaultValue not found")
+    _baseline.write_text(_text, encoding="utf-8", newline="")
 
 print(f"  identity: {product} | cli {cli} | home ~/{'/'.join(parts)} | port {port} | "
-      f"agent {agent} | scheme {scheme}:// | service {service} | desktop {desktop_pkg} | "
+      f"kiro dir {('~/' + '/'.join(parts + kiro_parts)) if kiro_parts else '~/.kiro'} | "
+      f"agent {agent} | default agent {main_copy or '(upstream)'} | scheme {scheme}:// | service {service} | desktop {desktop_pkg} | "
       f"env {env_prefix}_HOME/_PORT/_TELEMETRY_DISABLED |telemetry {telemetry} | feedback {feedback} | "
-      f"community {community or '(hidden)'}")
+      f"community {community or '(hidden)'} | first-run import {'on' if first_run_import == '1' else 'off'}")

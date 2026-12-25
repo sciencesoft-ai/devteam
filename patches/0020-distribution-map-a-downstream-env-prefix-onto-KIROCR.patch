@@ -108,6 +108,19 @@ index 8df63164eb3a8f52e067112de88f05a53ab8f3f6..ae495c244e4392c0eb04ad2a7f6b6422
      return env
  
  
+diff --git a/test/test_config_paths.py b/test/test_config_paths.py
+index 825e8fd14344222929a2bf22ae82e97f552783eb..4cb4355b19e58fe68df509b2008345453a04c05f 100644
+--- a/test/test_config_paths.py
++++ b/test/test_config_paths.py
+@@ -713,7 +713,7 @@ class TestLeafPurity:
+             "leaked = sorted(\n"
+             "    m for m in sys.modules\n"
+             "    if m.startswith('kiro_crew')\n"
+-            "    and m not in {'kiro_crew', 'kiro_crew._distribution', 'kiro_crew.config', 'kiro_crew.config.paths'}\n"
++            "    and m not in {'kiro_crew', 'kiro_crew._distribution', 'kiro_crew._distribution_env', 'kiro_crew.config', 'kiro_crew.config.paths'}\n"
+             ")\n"
+             "print(','.join(leaked))\n"
+         )
 diff --git a/test/test_distribution_env.py b/test/test_distribution_env.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..34b7a3ce273c9e6e88e5f5fbda880a06f2264e82

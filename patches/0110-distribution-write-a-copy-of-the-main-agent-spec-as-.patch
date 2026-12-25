@@ -1,0 +1,301 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Serge A. Salamanka" <ssalamanka@scnsoft.com>
+Date: Sun, 13 Dec 2026 00:57:54 +0300
+Subject: [PATCH] distribution: write a copy of the main agent spec as the
+ default
+
+`_distribution.MAIN_AGENT_COPY` names a copy of the main agent spec a
+distribution ships. Every rebuild of `kirocrew.json` also writes
+`<name>.json`: the same spec with only `name` changed, so it carries the
+same prompt, tools, grants and machine plumbing (launcher, data home,
+MCP servers) and follows each rebuild. It is read and written under the
+same locks as the heartbeat mirror, and only when the main spec was
+readable.
+
+The copy is an owned spec (`OWNED_KIRO_AGENT_FILES`), so every consumer
+of that list treats it as one Crew writes, and the spawn-time self-heal
+regenerates it like `kirocrew.json`. `agent.default_agent` defaults to
+it, so new chats on a new install run the copy.
+
+Upstream leaves `MAIN_AGENT_COPY` empty: no file is written and the
+default stays empty.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+diff --git a/src/kiro_crew/_distribution.py b/src/kiro_crew/_distribution.py
+index b96ae6051d25680b2bec1808fb404f05e01e7ade..ec1348df550ba8d930cc84241b83d1c9fbe69b86 100644
+--- a/src/kiro_crew/_distribution.py
++++ b/src/kiro_crew/_distribution.py
+@@ -55,6 +55,12 @@ DEFAULT_ACP_BACKEND = "kas"
+ #: (``agent_sdk.backends.GOVERNANCE_FLOOR_BACKEND``).
+ SELECTABLE_ACP_BACKENDS = ()
+ 
++# A copy of the main agent spec (kirocrew.json) the rebuild also writes, as
++# ``<name>.json`` declaring ``"name": "<name>"``, and the default template new chats
++# run (``agent.default_agent``'s default). Upstream writes none and keeps the
++# default empty.
++MAIN_AGENT_COPY = ""
++
+ #: URL scheme of desktop deep links (``<scheme>://...``).
+ URL_SCHEME = "kirocrew"
+ 
+diff --git a/src/kiro_crew/agent.py b/src/kiro_crew/agent.py
+index 19b91461b130af6528212c195e0ca54b5335c69e..2ce350aa9709d9233cc0b66991805bdf1022caa1 100644
+--- a/src/kiro_crew/agent.py
++++ b/src/kiro_crew/agent.py
+@@ -73,6 +73,7 @@ from kiro_crew.agent_files import (
+ )
+ from kiro_crew.agent_files import DASHBOARD_AUTHOR_AGENT_FILENAME as _DASHBOARD_AUTHOR_FILENAME
+ from kiro_crew.agent_files import HEARTBEAT_AGENT_FILENAME as _HEARTBEAT_AGENT_FILENAME
++from kiro_crew.agent_files import MAIN_AGENT_COPY_FILENAME as _MAIN_AGENT_COPY_FILENAME
+ from kiro_crew.agent_files import (
+     OWNED_KIRO_AGENT_FILES,
+     REQUIRED_KIRO_AGENT_FILES,
+@@ -196,6 +197,7 @@ from kiro_crew.agent_parts.spec_rebuild import (
+     _hold_cause,
+     _install_aim_capabilities,
+     _install_heartbeat_agent,
++    _install_main_agent_copy,
+     _invalidate_projection_if_answer_moved,
+     _lineage_unreadable_refusal,
+     _pending_projection_warned_generation,
+diff --git a/src/kiro_crew/agent_files.py b/src/kiro_crew/agent_files.py
+index 48f2836978d7b249e05052c1aeeb8d8fe7cf5926..ade98dfa6ec869173a4057295b06820f2b4b8d0a 100644
+--- a/src/kiro_crew/agent_files.py
++++ b/src/kiro_crew/agent_files.py
+@@ -16,6 +16,9 @@ place: add its filename to ``OWNED_KIRO_AGENT_FILES`` and every consumer
+ 
+ from __future__ import annotations
+ 
++# Import-free (see its docstring), so this module stays a leaf.
++from kiro_crew._distribution import MAIN_AGENT_COPY
++
+ # The primary KiroCrew agent spec.
+ AGENT_FILENAME = "kirocrew.json"
+ 
+@@ -173,6 +176,13 @@ OWNED_KIRO_AGENT_FILES = (
+     DASHBOARD_MANAGER_AGENT_FILENAME,
+ )
+ 
++# A distribution's copy of the main spec (``_distribution.MAIN_AGENT_COPY``), or ""
++# when it ships none. Owned: the rebuild rewrites it from ``kirocrew.json`` every
++# time, so it gets every treatment the other managed specs get.
++MAIN_AGENT_COPY_FILENAME = f"{MAIN_AGENT_COPY}.json" if MAIN_AGENT_COPY else ""
++if MAIN_AGENT_COPY_FILENAME:
++    OWNED_KIRO_AGENT_FILES += (MAIN_AGENT_COPY_FILENAME,)
++
+ # The specs that MUST exist for the product to work at all. kiro-cli resolves an
+ # agent by reading ``<agents dir>/<name>.json``; with the file absent it answers
+ # every ``session/set_mode`` with "Mode '<name>' not found", so a missing entry
+diff --git a/src/kiro_crew/agent_parts/spec_rebuild.py b/src/kiro_crew/agent_parts/spec_rebuild.py
+index 51aaf3eef1a93969285121351c3f2b907ee582a1..9223d5d6b2b2605ef0d2d3630138db50dd15915a 100644
+--- a/src/kiro_crew/agent_parts/spec_rebuild.py
++++ b/src/kiro_crew/agent_parts/spec_rebuild.py
+@@ -28,6 +28,7 @@ if TYPE_CHECKING:
+     from kiro_crew.agent import (
+         _HEARTBEAT_AGENT_FILENAME,
+         _HEARTBEAT_SYSTEM_PROMPT,
++        _MAIN_AGENT_COPY_FILENAME,
+         _MAIN_AGENT_NAME,
+         AGENT_FILENAME,
+         AmbiguousAgentSpecError,
+@@ -1158,8 +1159,9 @@ def ensure_agent_materialized(agent: str | None) -> bool:
+     dev launch that skips setup leaves it absent — this makes the runtime
+     self-sufficient regardless.
+ 
+-    Only the managed default (``AGENT_FILENAME`` → ``kirocrew.json``) is
+-    regenerable here, via :func:`rebuild_agent_config`. App/custom agents are
++    Only the managed default (``AGENT_FILENAME`` → ``kirocrew.json``) and a
++    distribution's copy of it (``_MAIN_AGENT_COPY_FILENAME``) are regenerable here,
++    via :func:`rebuild_agent_config`. App/custom agents are
+     owned by their own subsystems, so a missing one is reported (``False``) and
+     left to the caller's graceful set_mode fallback rather than being guessed at.
+ 
+@@ -1168,10 +1170,13 @@ def ensure_agent_materialized(agent: str | None) -> bool:
+     Best-effort — never raises, so it can sit on the spawn hot path.
+     """
+     try:
+-        managed = Path(AGENT_FILENAME).stem
+-        if not agent or agent != managed:
++        regenerable = [AGENT_FILENAME] + (
++            [_MAIN_AGENT_COPY_FILENAME] if _MAIN_AGENT_COPY_FILENAME else []
++        )
++        filename = next((f for f in regenerable if Path(f).stem == agent), None)
++        if not agent or filename is None:
+             return False
+-        agent_file = kiro_agents_dir_path() / AGENT_FILENAME
++        agent_file = kiro_agents_dir_path() / filename
+         if agent_file.exists():
+             return True
+         logger.warning(
+@@ -1231,6 +1236,33 @@ def _install_heartbeat_agent() -> None:
+     logger.info("Installed heartbeat agent config: %s", path)
+ 
+ 
++def _install_main_agent_copy() -> None:
++    """Write the distribution's copy of the main spec, ``_MAIN_AGENT_COPY_FILENAME``.
++
++    The copy is ``kirocrew.json`` with only ``name`` changed, so it has the same
++    prompt, tools, grants and machine plumbing (launcher, data home, MCP servers)
++    and follows every rebuild of the main spec. A no-op when the distribution
++    ships no copy. Read and write are one critical section under the same locks
++    as the heartbeat mirror, for the same reason: a copy of an older main spec
++    must not land after a newer one.
++    """
++    if not _MAIN_AGENT_COPY_FILENAME:
++        return
++    agents_dir = kiro_agents_dir_path()
++    path = agents_dir / _MAIN_AGENT_COPY_FILENAME
++    from kiro_crew.apps.bridges import _mcp_lock  # noqa: PLC0415 - boot path
++
++    with agents_spec_lock(agents_dir), _mcp_lock():
++        main_config = _read_spec_capped(agents_dir / AGENT_FILENAME)
++        if main_config is None:
++            logger.warning("Main agent spec unusable; %s not written", path.name)
++            return
++        copy_config = dict(main_config)
++        copy_config["name"] = Path(_MAIN_AGENT_COPY_FILENAME).stem
++        _atomic_json_write(path, copy_config)
++    logger.info("Installed main agent copy: %s", path)
++
++
+ def _write_heartbeat_spec(path: Path, main_path: Path, model: str) -> None:
+     """Derive the heartbeat spec from *main_path* and write it to *path*. Caller holds the locks."""
+     # Pull the ``kirocrew-core`` entry from the main agent config so the
+diff --git a/src/kiro_crew/agent_parts/spec_siblings.py b/src/kiro_crew/agent_parts/spec_siblings.py
+index 5f2ab06279b5d6718a201413e777fd3a67581c73..2eaccc857d9b8c2fd5c67c0c410fd4a7be95c4a6 100644
+--- a/src/kiro_crew/agent_parts/spec_siblings.py
++++ b/src/kiro_crew/agent_parts/spec_siblings.py
+@@ -30,6 +30,7 @@ if TYPE_CHECKING:
+         _atomic_json_write,
+         _install_aim_capabilities,
+         _install_heartbeat_agent,
++        _install_main_agent_copy,
+         _main_spec_episode_lock,
+         _main_spec_unreadable,
+         _read_spec_capped,
+@@ -220,6 +221,10 @@ def _install_sibling_specs(
+                 composition_error = composition_error or exc
+             except Exception:
+                 logger.debug("kirocrew-heartbeat agent install failed", exc_info=True)
++            try:
++                _install_main_agent_copy()
++            except Exception:
++                logger.warning("main agent copy install failed", exc_info=True)
+         else:
+             mirrors_held = not _refilter_kept_mirrors()
+ 
+diff --git a/src/kiro_crew/config/sections_agent.py b/src/kiro_crew/config/sections_agent.py
+index 44c1f78c08e6a136e7b31261e3c4b2bfc45315f4..7475bd786744b8a9f3af7e88e9b5834626b3c82f 100644
+--- a/src/kiro_crew/config/sections_agent.py
++++ b/src/kiro_crew/config/sections_agent.py
+@@ -9,7 +9,7 @@ import logging
+ from dataclasses import dataclass, field
+ from typing import Any
+ 
+-from kiro_crew import model_registry
++from kiro_crew import _distribution, model_registry
+ from kiro_crew.acp_backends import DEFAULT_ACP_BACKEND
+ from kiro_crew.config.fields import _meta, field_default
+ from kiro_crew.config.sections_agent_env import (
+@@ -362,7 +362,7 @@ class AgentConfig:
+         ),
+     )
+     default_agent: str = field(
+-        default="",
++        default=_distribution.MAIN_AGENT_COPY,
+         metadata=_meta("Default Agent", "Default agent name for new sessions."),
+     )
+     crew_mode_agent: str = field(
+diff --git a/test/test_agent_execution_catalog.py b/test/test_agent_execution_catalog.py
+index 2a183ba2340b4a552e53c4e625d83260ae19bd7c..86ff5ae7d1956d0ff1528b759af4fb868fb3162f 100644
+--- a/test/test_agent_execution_catalog.py
++++ b/test/test_agent_execution_catalog.py
+@@ -344,6 +344,9 @@ def test_every_owned_spec_is_classified_for_the_picker():
+         agent_files.TEAM_LEAD_AGENT_FILENAME,
+         agent_files.HEARTBEAT_AGENT_FILENAME,
+     }
++    # A distribution's copy of the main spec is a chat choice like the main spec.
++    if agent_files.MAIN_AGENT_COPY_FILENAME:
++        picker_rows.add(agent_files.MAIN_AGENT_COPY_FILENAME)
+     background = set(agent_catalog._BACKGROUND_ONLY_FILES)
+     assert not picker_rows & background
+     assert set(agent_files.OWNED_KIRO_AGENT_FILES) == picker_rows | background
+diff --git a/test/test_main_agent_copy.py b/test/test_main_agent_copy.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..c728a4c9d474b9af3ef89260f2d026518f65790a
+--- /dev/null
++++ b/test/test_main_agent_copy.py
+@@ -0,0 +1,72 @@
++"""A distribution's copy of the main spec (``_distribution.MAIN_AGENT_COPY``).
++
++The rebuild writes ``<name>.json`` as ``kirocrew.json`` with only ``name`` changed,
++the spawn-time self-heal regenerates it like the main spec, and a distribution that
++ships no copy (upstream) writes nothing.
++"""
++
++from __future__ import annotations
++
++import json
++from pathlib import Path
++
++import pytest
++
++from kiro_crew import _distribution, agent
++from kiro_crew.agent_files import AGENT_FILENAME
++from kiro_crew.config.sections_agent import AgentConfig
++
++MAIN = {
++    "name": "kirocrew",
++    "description": "the default agent",
++    "prompt": "the default prompt",
++    "tools": ["fs_read", "@kirocrew-core"],
++    "mcpServers": {"kirocrew-core": {"command": "C:/install/python.exe", "args": ["core"]}},
++}
++
++
++@pytest.fixture()
++def agents_dir(tmp_path, monkeypatch) -> Path:
++    agents = tmp_path / "agents"
++    agents.mkdir()
++    monkeypatch.setattr(agent, "kiro_agents_dir_path", lambda: agents)
++    (agents / AGENT_FILENAME).write_text(json.dumps(MAIN), encoding="utf-8")
++    return agents
++
++
++def test_the_copy_is_the_main_spec_under_its_own_name(agents_dir, monkeypatch):
++    monkeypatch.setattr(agent, "_MAIN_AGENT_COPY_FILENAME", "devops.json")
++    agent._install_main_agent_copy()
++    copy = json.loads((agents_dir / "devops.json").read_text(encoding="utf-8"))
++    assert copy == {**MAIN, "name": "devops"}
++
++
++def test_no_copy_is_written_when_the_distribution_ships_none(agents_dir, monkeypatch):
++    monkeypatch.setattr(agent, "_MAIN_AGENT_COPY_FILENAME", "")
++    agent._install_main_agent_copy()
++    assert sorted(p.name for p in agents_dir.iterdir()) == [AGENT_FILENAME]
++
++
++def test_an_unreadable_main_spec_writes_no_copy(agents_dir, monkeypatch):
++    monkeypatch.setattr(agent, "_MAIN_AGENT_COPY_FILENAME", "devops.json")
++    (agents_dir / AGENT_FILENAME).write_text("{not json", encoding="utf-8")
++    agent._install_main_agent_copy()
++    assert not (agents_dir / "devops.json").exists()
++
++
++def test_a_missing_copy_is_regenerated_before_spawn(agents_dir, monkeypatch):
++    monkeypatch.setattr(agent, "_MAIN_AGENT_COPY_FILENAME", "devops.json")
++    rebuilt: list[bool] = []
++
++    def fake_rebuild(*_a, **_k):
++        rebuilt.append(True)
++        agent._install_main_agent_copy()
++
++    monkeypatch.setattr(agent, "rebuild_agent_config", fake_rebuild)
++    assert agent.ensure_agent_materialized("devops") is True
++    assert rebuilt == [True]
++    assert agent.ensure_agent_materialized("someone-else") is False
++
++
++def test_the_copy_is_the_default_template_for_new_chats():
++    assert AgentConfig().default_agent == _distribution.MAIN_AGENT_COPY

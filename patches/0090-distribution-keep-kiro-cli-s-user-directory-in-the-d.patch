@@ -1,0 +1,514 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Serge A. Salamanka" <ssalamanka@scnsoft.com>
+Date: Sat, 28 Nov 2026 23:23:19 +0300
+Subject: [PATCH] distribution: keep kiro-cli's user directory in the data home
+
+_distribution.KIRO_HOME_PARTS names a folder of the data home that
+kiro_home() resolves to when KIRO_HOME is unset (upstream: () keeps
+~/.kiro). The agent specs, crewmate specs, MCP server registry
+(settings/mcp.json), user prompts, steering and skills then live inside
+the distribution's own home, and a fresh install creates no ~/.kiro.
+
+The home-relative spellings of those paths now go through kiro_home(),
+and the security layer derives the same location as its kiro home
+anchor, so the write fences on the agents dir, the registry and the
+crewmate folder follow it. The Kiro sign-in staging root is created at
+boot only when a Kiro harness (kiro-cli or KAS) is offered; a staging
+that does run still creates it first.
+
+diff --git a/src/kiro_crew/_distribution.py b/src/kiro_crew/_distribution.py
+index 9f0957e9de74da1872f0d31a63f4481791ec2b22..b96ae6051d25680b2bec1808fb404f05e01e7ade 100644
+--- a/src/kiro_crew/_distribution.py
++++ b/src/kiro_crew/_distribution.py
+@@ -28,6 +28,13 @@ LEGACY_HOME_NAME = ".kirocrew"
+ #: Recovery pointer written beside the data home (see ``config.paths``).
+ RECOVERY_BREADCRUMB_NAME = ".kirocrew.breadcrumb"
+ 
++#: kiro-cli's user directory -- the agent specs, the MCP server registry
++#: (``settings/mcp.json``), crewmate specs, prompts, steering and skills -- as path
++#: segments under the data home, or ``()`` for kiro-cli's own ``~/.kiro``. A
++#: distribution that does not offer kiro-cli keeps all of it in its own home, so a
++#: fresh install creates no ``~/.kiro``. ``KIRO_HOME`` still overrides it.
++KIRO_HOME_PARTS = ()
++
+ #: Directory name of the default LLM workspace root.
+ WORKSPACE_DIR_NAME = "kirocrew-workspace"
+ 
+diff --git a/src/kiro_crew/agent.py b/src/kiro_crew/agent.py
+index ec40e73f67b8b8e781c108c837bf63ab614a42f1..19b91461b130af6528212c195e0ca54b5335c69e 100644
+--- a/src/kiro_crew/agent.py
++++ b/src/kiro_crew/agent.py
+@@ -265,6 +265,7 @@ from kiro_crew.config.paths import (
+     ambient_agents_dir,
+     isolated_agents_dir,
+     kiro_agents_dir,
++    kiro_home,
+     shared_kiro_agents_writable,
+ )
+ from kiro_crew.env import (
+@@ -579,7 +580,7 @@ class SharedAgentHomeRefused(OSError):
+     """
+ 
+ 
+-_KIRO_MCP_JSON = Path.home() / ".kiro" / "settings" / "mcp.json"
++_KIRO_MCP_JSON = kiro_home() / "settings" / "mcp.json"
+ # Well-known Claude Code global MCP config. The core does not read this at
+ # rebuild/discovery/apply time (OSS is Kiro-only); a companion contributes it as
+ # a scope via the extra_mcp_scopes() CPP seam. Retained as the canonical path
+@@ -879,7 +880,7 @@ def _all_skill_paths() -> list[str]:
+     # Open-standard global location: ``~/.kiro/skills/`` — canonical home for
+     # ``cp -r my-skill ~/.kiro/skills/`` installs and AIM-published skills
+     # that follow the spec.  See docs/reference/kiro-cli/skills.md.
+-    kiro_user = Path.home() / ".kiro" / "skills"
++    kiro_user = kiro_home() / "skills"
+     if kiro_user.is_dir() and not is_sensitive_path(str(kiro_user)):
+         paths.add(str(kiro_user))
+     return sorted(paths)
+@@ -890,7 +891,7 @@ _aim_skill_paths = _all_skill_paths
+ 
+ 
+ # Default hooks directory matches kiro-cli's discovery path.
+-_DEFAULT_KIRO_HOOKS_DIR = Path.home() / ".kiro" / "hooks"
++_DEFAULT_KIRO_HOOKS_DIR = kiro_home() / "hooks"
+ 
+ 
+ def resolved_kiro_hooks_dir() -> Path:
+diff --git a/src/kiro_crew/apps/bridges_agents.py b/src/kiro_crew/apps/bridges_agents.py
+index b2c1d0ae4db3bfb1c3515f7623be8584a5f7d327..f650c2c91850a0e9c86f5f6facfedb638f90516c 100644
+--- a/src/kiro_crew/apps/bridges_agents.py
++++ b/src/kiro_crew/apps/bridges_agents.py
+@@ -39,6 +39,7 @@ from kiro_crew.config.loader import (
+     publish_materialized_agents,
+     schedule_materialized_agents_refresh,
+ )
++from kiro_crew.config.paths import kiro_home
+ from kiro_crew.mcp_utils import without_mcp_refs
+ from kiro_crew.platform.governance import may_skip_gate_now, strip_ungoverned_auto_approve
+ from kiro_crew.sel import sel
+@@ -81,7 +82,7 @@ def _global_mcp_specs() -> dict[str, Any]:
+     """
+     try:
+         raw = loads_user_json(
+-            (Path.home() / ".kiro" / "settings" / "mcp.json").read_text(encoding="utf-8")
++            (kiro_home() / "settings" / "mcp.json").read_text(encoding="utf-8")
+         )
+         specs = raw.get("mcpServers")
+         return dict(specs) if isinstance(specs, dict) else {}
+diff --git a/src/kiro_crew/config/paths.py b/src/kiro_crew/config/paths.py
+index 30597ad1e7474bbf0ceb4b47e47fb19daf1f91ed..dfa5b2b74a934b44b9ce321e30be7d2a2422643b 100644
+--- a/src/kiro_crew/config/paths.py
++++ b/src/kiro_crew/config/paths.py
+@@ -27,8 +27,6 @@ backward compatibility, so existing callers continue to work unchanged.
+ 
+ from __future__ import annotations
+ 
+-from kiro_crew import _distribution  # downstream-regenerated identity values
+-
+ import errno
+ import logging
+ import os
+@@ -38,6 +36,8 @@ import tempfile
+ from collections.abc import Callable, Mapping
+ from pathlib import Path
+ 
++from kiro_crew import _distribution  # downstream-regenerated identity values
++
+ logger = logging.getLogger(__name__)
+ 
+ # KiroCrew's data root nests UNDER kiro-cli's own home ``~/.kiro/`` (Labs product
+@@ -1251,14 +1251,30 @@ def kiro_home() -> Path:
+     """
+     override = os.environ.get("KIRO_HOME")
+     if not override:
+-        return Path.home() / ".kiro"
++        return default_kiro_home()
+     p = Path(override).expanduser().resolve()
+     if _is_unsafe_home(p):
+         logger.warning("KIRO_HOME=%s is a system directory, ignoring", override)
+-        return Path.home() / ".kiro"
++        return default_kiro_home()
+     return p
+ 
+ 
++def default_kiro_home() -> Path:
++    """The kiro home with no ``KIRO_HOME``: ``~/.kiro``, or a folder of the data home.
++
++    A distribution that sets ``_distribution.KIRO_HOME_PARTS`` keeps kiro-cli's user
++    directory inside its own data home, resolved per call from :func:`data_home` so
++    it follows ``KIROCREW_HOME`` (and the suite's isolation of it) exactly as the
++    data home does. The security layer anchors the same location
++    (``security.paths_targets``), so the fences on the agents dir and the MCP
++    registry move with it.
++    """
++    parts: tuple[str, ...] = tuple(_distribution.KIRO_HOME_PARTS)
++    if parts:
++        return data_home().joinpath(*parts)
++    return Path.home() / ".kiro"
++
++
+ #: Test/tooling redirect for :func:`kiro_sessions_dir`, consulted on every call
+ #: (``None`` = resolve from the environment). Same shape as
+ #: :data:`_agents_dir_override` and for the same reason: several modules bind
+diff --git a/src/kiro_crew/dashboard/handlers/__init__.py b/src/kiro_crew/dashboard/handlers/__init__.py
+index 4c385489716803937e71f1da0aa6f438c65dbf02..eec24e4a905049eebfeebd2c8d41457a11132ae0 100644
+--- a/src/kiro_crew/dashboard/handlers/__init__.py
++++ b/src/kiro_crew/dashboard/handlers/__init__.py
+@@ -965,8 +965,9 @@ def _build_prompt_base() -> list[dict[str, Any]]:
+     # root. Pinning it still costs nothing and denies a swap landing mid-scan, and
+     # a resolve that cannot answer (a cyclic ~/.kiro, which raises RuntimeError
+     # rather than OSError) yields no global entries instead of an unaudited 500.
+-    home = Path.home()
+-    global_dir = home / ".kiro" / "prompts"
++    from kiro_crew.config.paths import kiro_home
++
++    global_dir = kiro_home() / "prompts"
+     try:
+         global_real = global_dir.resolve()
+     except (OSError, RuntimeError):
+diff --git a/src/kiro_crew/dashboard/handlers/_shared_skill_catalog.py b/src/kiro_crew/dashboard/handlers/_shared_skill_catalog.py
+index 2e3ded8c4e51d4393f25ed516fa43cab5c4b4cd0..1fa4b7482b382737dfab41de3de0e0de2340e3be 100644
+--- a/src/kiro_crew/dashboard/handlers/_shared_skill_catalog.py
++++ b/src/kiro_crew/dashboard/handlers/_shared_skill_catalog.py
+@@ -21,6 +21,7 @@ from kiro_crew.agent_discovery import (
+     skill_resource_uris,
+     skill_uri_for_path,
+ )
++from kiro_crew.config.paths import kiro_home
+ from kiro_crew.dashboard.handlers._shared_skill_roots import (
+     LEAF_SYMLINK_PREFIX,
+     _canonical_skill_roots,
+@@ -60,7 +61,7 @@ def _skill_key_roots(state: DashboardState, session_key: str = "") -> list[tuple
+     :func:`_resolve_skill_root` does — the two MUST agree or an enumerated key
+     would not resolve.
+     """
+-    out: list[tuple[str, Path]] = [("kiro-user/", Path.home() / ".kiro" / "skills")]
++    out: list[tuple[str, Path]] = [("kiro-user/", kiro_home() / "skills")]
+     proj = active_project_dir(state, session_key)
+     if proj is not None:
+         out.append(("kiro-workspace/", proj / ".kiro" / "skills"))
+diff --git a/src/kiro_crew/dashboard/handlers/_shared_skill_listing.py b/src/kiro_crew/dashboard/handlers/_shared_skill_listing.py
+index 15558fc8e24d90e3d2f98f8d2229040232ad1acb..fac932df9911fd434332dd82750e7be633e74598 100644
+--- a/src/kiro_crew/dashboard/handlers/_shared_skill_listing.py
++++ b/src/kiro_crew/dashboard/handlers/_shared_skill_listing.py
+@@ -16,7 +16,7 @@ from pathlib import Path
+ from typing import Any, NamedTuple
+ 
+ from kiro_crew.agent_discovery import expand_skill_uri, parsed_agent_specs
+-from kiro_crew.config.paths import kiro_agents_dir
++from kiro_crew.config.paths import kiro_agents_dir, kiro_home
+ from kiro_crew.dashboard.handlers._shared_skill_roots import _edition_skill_roots
+ from kiro_crew.frontmatter import SKILL_LOADER, parse_frontmatter
+ from kiro_crew.security import is_sensitive_path
+@@ -40,7 +40,7 @@ def _kiro_skill_roots(project_dir: Path | None = None) -> list[tuple[str, Path]]
+     ``source`` field on listed skills so the UI can show provenance.
+     """
+     out: list[tuple[str, Path]] = []
+-    user_dir = Path.home() / ".kiro" / "skills"
++    user_dir = kiro_home() / "skills"
+     if user_dir.is_dir() and not is_sensitive_path(str(user_dir)):
+         out.append(("kiro-user", user_dir))
+     if project_dir:
+diff --git a/src/kiro_crew/dashboard/handlers/_shared_skill_roots.py b/src/kiro_crew/dashboard/handlers/_shared_skill_roots.py
+index e3216bb380d0bf774990c3797879b03dab974aca..f4fe1a1056913e3321c36cc82505ffd4333e2ef9 100644
+--- a/src/kiro_crew/dashboard/handlers/_shared_skill_roots.py
++++ b/src/kiro_crew/dashboard/handlers/_shared_skill_roots.py
+@@ -14,6 +14,7 @@ from pathlib import Path
+ from typing import Iterable
+ 
+ from kiro_crew.config.loader import KiroCrewConfig
++from kiro_crew.config.paths import kiro_home
+ from kiro_crew.dashboard.handlers._shared_workspace import active_project_dir
+ from kiro_crew.dashboard.state import DashboardState
+ from kiro_crew.security import is_sensitive_path
+@@ -54,7 +55,7 @@ def _canonical_skill_roots() -> list[Path]:
+     ``<project>/.kiro/skills`` needs a chat slot and is added by the caller that
+     has one.
+     """
+-    out: list[Path] = [Path.home() / ".kiro" / "skills", skills_dir()]
++    out: list[Path] = [kiro_home() / "skills", skills_dir()]
+     try:
+         # ``resolve()``, not just ``expanduser()``: a RELATIVE extra_paths entry
+         # would otherwise key the catalog by a relative root, and the persisted
+@@ -311,7 +312,7 @@ def _resolve_skill_root(name: str, state: DashboardState, session_key: str = "")
+     allow_leaf_symlink = name.startswith(LEAF_SYMLINK_PREFIX)
+     if name.startswith("kiro-user/"):
+         rel = name[len("kiro-user/") :]
+-        root = Path.home() / ".kiro" / "skills"
++        root = kiro_home() / "skills"
+     elif name.startswith("kiro-workspace/"):
+         rel = name[len("kiro-workspace/") :]
+         # NOT trust-gated, deliberately: reading a SKILL.md is how the operator
+diff --git a/src/kiro_crew/dashboard/handlers/mcp_config_files.py b/src/kiro_crew/dashboard/handlers/mcp_config_files.py
+index 97276174690aacd6b471cfd33c2a48995e5eeb46..3a9433e864faa711b7a25df3dbbc8fbbf4cae837 100644
+--- a/src/kiro_crew/dashboard/handlers/mcp_config_files.py
++++ b/src/kiro_crew/dashboard/handlers/mcp_config_files.py
+@@ -27,7 +27,7 @@ from aiohttp import web
+ from kiro_crew import platform_compat
+ from kiro_crew.agent import _atomic_json_write
+ from kiro_crew.atomic_write import atomic_write
+-from kiro_crew.config.paths import data_home
++from kiro_crew.config.paths import data_home, kiro_home
+ from kiro_crew.mcp_utils import mcp_server_alias
+ from kiro_crew.user_json import has_json_comments, loads_user_jsonc
+ 
+@@ -59,7 +59,7 @@ def _is_valid_mcp_name(name: str) -> bool:
+     return bool(_VALID_MCP_NAME_RE.match(name))
+ 
+ 
+-_GLOBAL_MCP_JSON = Path.home() / ".kiro" / "settings" / "mcp.json"
++_GLOBAL_MCP_JSON = kiro_home() / "settings" / "mcp.json"
+ # Surface label carried into the provenance decision so a declined rewrite names
+ # the file it declined to touch.
+ _KIRO_GLOBAL_SURFACE = "~/.kiro/settings/mcp.json"
+diff --git a/src/kiro_crew/dashboard/handlers/prompts_paths.py b/src/kiro_crew/dashboard/handlers/prompts_paths.py
+index 7fb5f3d7ddbb9acd9fe7f395f988a46d6dc7ef08..1dddf6221180b25267e7b525b5cba51c87f193b7 100644
+--- a/src/kiro_crew/dashboard/handlers/prompts_paths.py
++++ b/src/kiro_crew/dashboard/handlers/prompts_paths.py
+@@ -73,8 +73,10 @@ def _prompt_read_root(entry: dict[str, Any], project_dir: Path | None) -> Path |
+         # location the operator chose rather than one a checkout can name, and the
+         # listing walks a symlinked one on purpose (the documented asymmetry), so
+         # the resolution follows that link and its destination is the root.
++        from kiro_crew.config.paths import kiro_home
++
+         try:
+-            return (Path.home() / ".kiro" / "prompts").resolve()
++            return (kiro_home() / "prompts").resolve()
+         except (OSError, RuntimeError):
+             return None
+     return None
+@@ -366,7 +368,9 @@ def _user_prompt_dir(scope: str, project_dir: Path | None) -> Path | None:
+     flows into the existing ``no_active_project`` contract.
+     """
+     if scope == "global":
+-        return Path.home() / ".kiro" / "prompts"
++        from kiro_crew.config.paths import kiro_home
++
++        return kiro_home() / "prompts"
+     proj = project_dir
+     return proj / ".kiro" / "prompts" if proj else None
+ 
+diff --git a/src/kiro_crew/dashboard/handlers/steering.py b/src/kiro_crew/dashboard/handlers/steering.py
+index fb301110becb1636b47cd588eb54f2f51e4d8354..f86f16fbb701658e626a84bebf85ddf88e4fae53 100644
+--- a/src/kiro_crew/dashboard/handlers/steering.py
++++ b/src/kiro_crew/dashboard/handlers/steering.py
+@@ -49,6 +49,7 @@ from kiro_crew.atomic_write import (
+     open_access_control_source,
+     pinned_parent_replace_supported,
+ )
++from kiro_crew.config.paths import kiro_home
+ from kiro_crew.context import steering_target_admissible
+ from kiro_crew.dashboard.handlers.prompts_paths import _is_path_too_long_error
+ from kiro_crew.dashboard.state import DashboardState
+@@ -239,7 +240,7 @@ def steering_roots(project_dir: Path | None = None) -> list[tuple[str, Path]]:
+     still excluded.
+     """
+     out: list[tuple[str, Path]] = []
+-    user_dir = Path.home() / ".kiro" / "steering"
++    user_dir = kiro_home() / "steering"
+     if not is_sensitive_path(str(user_dir)):
+         out.append(("user", user_dir))
+     if project_dir:
+diff --git a/src/kiro_crew/kiro_prerequisite_service.py b/src/kiro_crew/kiro_prerequisite_service.py
+index b703daf0ac85eabd371af31a7022f051faa2937f..da12351f79364371b215daa681dbc068bba6b02f 100644
+--- a/src/kiro_crew/kiro_prerequisite_service.py
++++ b/src/kiro_crew/kiro_prerequisite_service.py
+@@ -30,6 +30,7 @@ from kiro_crew.kiro_prerequisite_agent_specs import _default_spec_lister
+ from kiro_crew.kiro_prerequisite_candidate import register_process_start_override_attestation
+ from kiro_crew.kiro_prerequisite_identity import _AUTH_FINGERPRINT_ABSENT
+ from kiro_crew.kiro_prerequisite_identity_store import (
++    _AUTH_STAGING_RELATIVE,
+     _auth_store_mappings,
+     _ensure_auth_staging_parent,
+ )
+@@ -111,6 +112,18 @@ _MEMBER_OWNERS = frozenset(
+ )
+ 
+ 
++def _kiro_harness_offered() -> bool:
++    """Whether this distribution offers kiro-cli or KAS (all harnesses when unset).
++
++    Read from ``_distribution`` directly: the backend ids are spelled here (kiro-cli
++    is ``""``, KAS ``"kas"``) so this module does not import the agent SDK.
++    """
++    from kiro_crew import _distribution
++
++    offered: tuple[str, ...] = tuple(_distribution.SELECTABLE_ACP_BACKENDS)
++    return not offered or any(backend in ("", "kas") for backend in offered)
++
++
+ class KiroPrerequisiteService:
+     """Single-gateway coordinator for prerequisite probes and setup operations."""
+ 
+@@ -172,7 +185,15 @@ class KiroPrerequisiteService:
+             )
+         else:
+             self._data_home = config_dir()
+-        self._auth_staging_parent = _ensure_auth_staging_parent(self._home)
++        # Created at boot only where a Kiro harness can run: a distribution that
++        # offers none never stages a Kiro sign-in, and creating the root would
++        # create ``~/.kiro`` on every fresh install. A staging that does run still
++        # creates it first (``_prepare_auth_workspace``).
++        self._auth_staging_parent = (
++            _ensure_auth_staging_parent(self._home)
++            if _kiro_harness_offered()
++            else self._home / _AUTH_STAGING_RELATIVE
++        )
+         self._setup_marker = self._data_home / _SETUP_COMPLETE_FILENAME
+         (
+             self._initial_override_path,
+diff --git a/src/kiro_crew/mcp_discovery_server_info.py b/src/kiro_crew/mcp_discovery_server_info.py
+index e429b5e39524063672b080686f253e7cdefe51dd..8ff74edf11cdf5793385b0c7e27ddaf5b125ac5a 100644
+--- a/src/kiro_crew/mcp_discovery_server_info.py
++++ b/src/kiro_crew/mcp_discovery_server_info.py
+@@ -61,9 +61,11 @@ def _mcp_sources() -> tuple[tuple[Path, str], ...]:
+     """
+     if _MCP_SOURCES is not None:
+         return _MCP_SOURCES
++    from kiro_crew.config.paths import kiro_home
++
+     return (
+         (data_home() / "mcp.json", SCOPE_KIROCREW),
+-        (Path.home() / ".kiro" / "settings" / "mcp.json", SCOPE_KIRO_GLOBAL),
++        (kiro_home() / "settings" / "mcp.json", SCOPE_KIRO_GLOBAL),
+     )
+ 
+ 
+diff --git a/src/kiro_crew/security/paths_targets.py b/src/kiro_crew/security/paths_targets.py
+index 6ecdaf23313fea60d10e4cc8744244d4293f22ee..7c68f01a718f3a1e7c8f9fddefe5a5cb67cd03d3 100644
+--- a/src/kiro_crew/security/paths_targets.py
++++ b/src/kiro_crew/security/paths_targets.py
+@@ -22,6 +22,7 @@ import time
+ from pathlib import Path
+ from typing import NamedTuple
+ 
++from kiro_crew import _distribution
+ from kiro_crew.agent_sdk import host_auth, native_allow_stores
+ 
+ from .paths_lists import (
+@@ -905,6 +906,22 @@ _OVERRIDE_ROOT_ENVS: tuple[tuple[str, str], ...] = (
+ )
+ 
+ 
++def _distribution_kiro_home(crew_home: str | None, logical_home: str) -> str | None:
++    """The kiro home a distribution keeps inside its data home, or ``None``.
++
++    ``config.paths.default_kiro_home`` resolves ``_distribution.KIRO_HOME_PARTS``
++    under the data home when no ``KIRO_HOME`` is set. The fences on the agents dir,
++    the MCP registry and the crewmate folder re-anchor under the kiro home, so they
++    must see that location as if ``KIRO_HOME`` named it, or an agent could rewrite
++    the specs it runs with. Upstream (no parts) answers ``None`` and nothing moves.
++    """
++    parts: tuple[str, ...] = tuple(_distribution.KIRO_HOME_PARTS)
++    if not parts:
++        return None
++    base = crew_home or os.path.join(logical_home, *_distribution.DATA_HOME_PARTS)
++    return os.path.join(base, *parts)
++
++
+ def _resolve_root_anchors(logical_home: str) -> _ResolvedRoots:
+     """Resolve every root the target set anchors on, in ONE child round trip.
+ 
+@@ -917,6 +934,8 @@ def _resolve_root_anchors(logical_home: str) -> _ResolvedRoots:
+     and it is the one the crash dumps named.
+     """
+     overrides = {field: _expanded_env_root(env) for field, env in _OVERRIDE_ROOT_ENVS}
++    if overrides["kiro_home"] is None:
++        overrides["kiro_home"] = _distribution_kiro_home(overrides["crew_home"], logical_home)
+     adapters = tuple((env, _expanded_env_root(env)) for env in _ADAPTER_ROOT_ENVS)
+     wanted = [logical_home, *overrides.values(), *(root for _env, root in adapters)]
+     distinct = list(dict.fromkeys(p for p in wanted if p is not None))
+diff --git a/test/test_distribution_kiro_home.py b/test/test_distribution_kiro_home.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..33ef38a3c17c6289bbf8fa6c406f6e3eba76b4c7
+--- /dev/null
++++ b/test/test_distribution_kiro_home.py
+@@ -0,0 +1,89 @@
++"""A distribution that keeps kiro-cli's user directory inside its data home
++(``_distribution.KIRO_HOME_PARTS``): where the kiro home resolves, that the write
++fences follow it, and that a fresh install creates no ``~/.kiro`` for Kiro sign-in.
++"""
++
++import os
++from pathlib import Path
++
++import pytest
++
++from kiro_crew import _distribution
++from kiro_crew import kiro_prerequisite_service as service_mod
++from kiro_crew.config import paths as paths_mod
++from kiro_crew.security import is_sensitive_write_path, paths_targets
++
++
++@pytest.fixture
++def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
++    """An empty home and data home; no KIRO_HOME."""
++    user = tmp_path / "user"
++    user.mkdir()
++    monkeypatch.setenv("HOME", str(user))
++    monkeypatch.setenv("USERPROFILE", str(user))
++    monkeypatch.setattr(Path, "home", staticmethod(lambda: user))
++    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "data"))
++    monkeypatch.delenv("KIRO_HOME", raising=False)
++    return user
++
++
++@pytest.fixture
++def in_data_home(monkeypatch: pytest.MonkeyPatch) -> None:
++    monkeypatch.setattr(_distribution, "KIRO_HOME_PARTS", ("kiro",))
++
++
++def test_upstream_keeps_kiro_clis_own_home(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
++    monkeypatch.setattr(_distribution, "KIRO_HOME_PARTS", ())
++    assert paths_mod.kiro_home() == home / ".kiro"
++    assert paths_targets._distribution_kiro_home("/data", str(home)) is None
++
++
++def test_the_kiro_home_moves_into_the_data_home(home: Path, in_data_home: None) -> None:
++    data = paths_mod.data_home()
++    assert paths_mod.kiro_home() == data / "kiro"
++    assert paths_mod.ambient_agents_dir() == data / "kiro" / "agents"
++    assert not (home / ".kiro").exists()
++
++
++def test_kiro_home_still_overrides_it(
++    home: Path, in_data_home: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
++) -> None:
++    moved = tmp_path / "elsewhere"
++    monkeypatch.setenv("KIRO_HOME", str(moved))
++    assert paths_mod.kiro_home() == moved.resolve()
++
++
++def test_the_fence_anchor_follows_the_data_home(home: Path, in_data_home: None) -> None:
++    assert paths_targets._distribution_kiro_home("/data", str(home)) == os.path.join("/data", "kiro")
++    default = os.path.join(str(home), *_distribution.DATA_HOME_PARTS, "kiro")
++    assert paths_targets._distribution_kiro_home(None, str(home)) == default
++
++
++@pytest.mark.parametrize(
++    "tail",
++    [("agents", "x.json"), ("settings", "mcp.json"), ("mates", "agents", "ada.json")],
++)
++def test_the_moved_specs_and_registry_stay_write_protected(
++    home: Path, in_data_home: None, tail: tuple[str, ...]
++) -> None:
++    target = paths_mod.kiro_home().joinpath(*tail)
++    assert is_sensitive_write_path(str(target)) is True
++
++
++@pytest.mark.parametrize(
++    ("offered", "expected"),
++    [((), True), (("claude",), False), (("claude", "kas"), True), (("",), True)],
++)
++def test_kiro_harness_offered(
++    monkeypatch: pytest.MonkeyPatch, offered: tuple[str, ...], expected: bool
++) -> None:
++    monkeypatch.setattr(_distribution, "SELECTABLE_ACP_BACKENDS", offered)
++    assert service_mod._kiro_harness_offered() is expected
++
++
++def test_no_kiro_sign_in_staging_root_when_kiro_is_not_offered(
++    home: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
++) -> None:
++    monkeypatch.setattr(_distribution, "SELECTABLE_ACP_BACKENDS", ("claude",))
++    service_mod.KiroPrerequisiteService(home=home, data_home=tmp_path / "data", environ={})
++    assert not (home / ".kiro").exists()

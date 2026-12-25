@@ -2,7 +2,7 @@
 // JSX text, in place. Only the source range of each literal is touched, so code,
 // comments and formatting are untouched. Called by scripts/rewrite_strings.py.
 //
-//   node rewrite_js.js <rules.json>  < file list
+//   node rewrite_js.js <rules.json> [--regex]  < file list
 // Prints one JSON line: {"files": n, "edits": n}.
 "use strict";
 const fs = require("fs");
@@ -36,6 +36,10 @@ function walk(node, cb) {
   }
 }
 
+// --regex: also rewrite regular-expression literals (the dashboard's tests match
+// rendered text with them).
+const withRegex = process.argv.includes("--regex");
+
 let files = 0;
 let edits = 0;
 for (const file of fs.readFileSync(0, "utf8").split(/\r?\n/).filter(Boolean)) {
@@ -58,6 +62,15 @@ for (const file of fs.readFileSync(0, "utf8").split(/\r?\n/).filter(Boolean)) {
     if (n.type === "StringLiteral") cooked = n.value;
     else if (n.type === "TemplateElement") cooked = n.value.cooked == null ? n.value.raw : n.value.cooked;
     else if (n.type === "JSXText") cooked = n.value;
+    else if (withRegex && n.type === "RegExpLiteral") {
+      // Only the pattern between the slashes; the flags stay.
+      if (!/kiro/i.test(n.pattern)) return;
+      const s = n.start + 1;
+      const e = s + n.pattern.length;
+      const next = rewrite(n.pattern, n.pattern);
+      if (next !== n.pattern) spans.push([s, e, next]);
+      return;
+    }
     if (cooked == null || !/kiro/i.test(cooked)) return;
     const raw = src.slice(n.start, n.end);
     const next = rewrite(raw, cooked);

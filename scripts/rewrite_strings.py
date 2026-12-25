@@ -93,6 +93,19 @@ def rewrite_text(text, rules=ALL):
 
 
 TEST = re.compile(r"(^|/)(test|tests|__tests__|e2e|playwright|fixtures|mocks?)(/|$)|\.(test|spec|stories)\.|(^|/)test_[^/]*\.py$|_test\.py$|conftest\.py$")
+# Dashboard tests the test pass leaves alone: the i18n tests check the rewrite's
+# inputs themselves (catalogs, glossary); the rest use the product name as DATA (a
+# folder or project called KiroCrew, an image alt text, a server's deny reason) that
+# the code under test echoes back unrewritten, so rewriting the test breaks it.
+DASHBOARD_TEST_SKIP = (
+    "website/src/i18n/",
+    "website/src/apps/command-bar/foldersProvider.test.ts",
+    "website/src/test/ChatInput.projectBranch.test.tsx",
+    "website/src/test/MarkdownRendererCoverage.test.tsx",
+    "website/src/test/pipelineBoardCard.test.ts",
+    "website/src/test/denyReason.test.ts",
+    "website/src/test/ToolCallLine.test.tsx",
+)
 SKIP_PY = re.compile(r"^src/kiro_crew/(security/|sandbox[^/]*\.py$|hooks\.py$|hook_runtime/|docs/|_distribution\.py$)")
 LOGGER = re.compile(r"^(logger|log|_log|_logger|LOGGER|logging)$")
 LOG_METHODS = {"debug", "info", "warning", "warn", "error", "exception", "critical", "log"}
@@ -553,8 +566,26 @@ def rewrite_brand_colors():
     return n
 
 
+def shown_cli_words():
+    """The words that follow `kirocrew ` in what the dashboard itself shows (its source
+    and English catalog), read BEFORE anything is rewritten. The dashboard test pass
+    rewrites a `kirocrew <word>` only for these: a test literal like "kirocrew loads
+    all servers" is an agent name the code fills in from data, not a CLI hint."""
+    out = subprocess.run(["git", "-C", str(ROOT), "ls-files", "--", "website/src"],
+                         capture_output=True, text=True, check=True).stdout.split()
+    srcs = [p for p in out if re.search(r"\.(ts|tsx)$", p) and not TEST.search(p)
+            or p == "website/src/i18n/locales/en.json"]
+    hint = re.compile(r"(?<![A-Za-z0-9_./@\\$-])kirocrew[ \t]+((?:--?)?[a-z][a-z0-9-]*)")
+    words = set()
+    for p in srcs:
+        text = (ROOT / p).read_text(encoding="utf-8", errors="replace")
+        words.update(hint.findall(text))
+    return sorted(words, key=len, reverse=True)
+
+
 def main():
     total = {}
+    cli_words = shown_cli_words()
     # Python sources (backend, CLI, built-in skills' scripts)
     py = [p for p in git_files("src/kiro_crew") if p.endswith(".py") and not SKIP_PY.search(p)]
     total["python"] = sum(rewrite_python(p) for p in py)
@@ -573,6 +604,31 @@ def main():
     if r.returncode != 0:
         sys.exit(f"rewrite_strings: JS pass failed:\n{r.stderr[-2000:]}")
     total["js/ts"] = json.loads(r.stdout)["edits"]
+    # The dashboard's own tests assert that text (and mock server replies that carry
+    # it), so their string and regex literals get the same rules, narrowed below where
+    # a test literal is data rather than shown text: they then test DevTeam's text
+    # instead of failing on upstream's. The i18n tests are already distribution-aware
+    # (patch 0040).
+    out = subprocess.run(["git", "-C", str(ROOT), "ls-files", "--", "website/src"],
+                         capture_output=True, text=True, check=True).stdout.split()
+    js_tests = [p for p in out if re.search(r"\.test\.(ts|tsx)$", p) and not p.startswith(DASHBOARD_TEST_SKIP)]
+    test_rules_file = ROOT.parent / ".strings-rules.tests.json"
+    test_rules = [r for r in RULES if r["group"] == "product"]
+    # URL rules yes (tests assert the links the rewritten code renders); the bare
+    # `kirodotdev/KiroCrew` path rule no: tests feed that spelling to code that parses
+    # repo references (issue chips, repo pickers), which no rule rewrites.
+    test_rules += [r for r in RULES if r["group"] == "links" and "kirodotdev/KiroCrew(?![A-Za-z0-9_.-])" not in r["find"]]
+    test_rules += [r for r in RULES if r["group"] == "cli" and "(?<=`)" in r["find"]]
+    if cli_words:
+        words = "|".join(re.escape(w) for w in cli_words)
+        test_rules.append({"find": rf"(?<![A-Za-z0-9_./@\\$-])kirocrew(?=[ \t]+(?:{words})(?![a-z0-9-]))",
+                           "replace": CLI, "prose_only": False, "group": "cli"})
+    test_rules_file.write_text(json.dumps(test_rules), encoding="utf-8", newline="")
+    r = subprocess.run(["node", str(HERE / "strings/rewrite_js.js"), str(test_rules_file), "--regex"],
+                       input="\n".join(str(ROOT / p) for p in js_tests), capture_output=True, text=True)
+    if r.returncode != 0:
+        sys.exit(f"rewrite_strings: dashboard test pass failed:\n{r.stderr[-2000:]}")
+    total["dashboard tests"] = json.loads(r.stdout)["edits"]
     total["env-var text"] = rewrite_env_text_js()
     # Pages, manifest, desktop HTML, installers
     pages = ["website/index.html", "website/public/manifest.json"] + [

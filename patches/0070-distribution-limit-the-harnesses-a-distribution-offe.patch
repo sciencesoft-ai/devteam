@@ -1,0 +1,158 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Serge A. Salamanka" <ssalamanka@scnsoft.com>
+Date: Sat, 28 Nov 2026 19:56:37 +0300
+Subject: [PATCH] distribution: limit the harnesses a distribution offers
+
+_distribution.SELECTABLE_ACP_BACKENDS narrows the selectable set; ()
+keeps every harness the build can serve. When set, its first id is the
+floor no policy can remove, since kiro-cli may not be offered.
+
+diff --git a/src/kiro_crew/_distribution.py b/src/kiro_crew/_distribution.py
+index 26ef9a3abb89da14bc8d773db22ba4f389337a5a..9f0957e9de74da1872f0d31a63f4481791ec2b22 100644
+--- a/src/kiro_crew/_distribution.py
++++ b/src/kiro_crew/_distribution.py
+@@ -43,6 +43,11 @@ DEFAULT_PORT = 5476
+ #: Runtime id of the harness a config with no ``agent.acp_backend`` choice runs.
+ DEFAULT_ACP_BACKEND = "kas"
+ 
++#: Runtime ids of the harnesses this distribution offers, or ``()`` for every one the
++#: build can serve. When set, the first id is also the floor no policy can remove
++#: (``agent_sdk.backends.GOVERNANCE_FLOOR_BACKEND``).
++SELECTABLE_ACP_BACKENDS = ()
++
+ #: URL scheme of desktop deep links (``<scheme>://...``).
+ URL_SCHEME = "kirocrew"
+ 
+diff --git a/src/kiro_crew/agent_sdk/backends.py b/src/kiro_crew/agent_sdk/backends.py
+index ce2bc276ab926423483b0b56a472b8a175990cf7..514b477391b28bd0288636247e74d5c00b30842f 100644
+--- a/src/kiro_crew/agent_sdk/backends.py
++++ b/src/kiro_crew/agent_sdk/backends.py
+@@ -467,6 +467,7 @@ ACP_BACKENDS_INDEPENDENT_SETUP: FrozenSet[str] = frozenset(
+ 
+ # ── The selectable registry ──
+ 
++
+ #: What the public edition ships.
+ #:
+ #: ``ACP_BACKEND_CLAUDE`` is included because the public build can genuinely serve a
+@@ -578,19 +579,32 @@ ACP_BACKENDS_INDEPENDENT_SETUP: FrozenSet[str] = frozenset(
+ #:   ``Agent`` the project builds, and a read-back boot proves the gate loaded from
+ #:   Crew's file under this session's nonce before the session starts. See
+ #:   :data:`Routing.VERIFIED_GATE_EXTENSION` and :data:`Readback.LOAD_MARKER`.
+-BASELINE_SELECTABLE_BACKENDS: FrozenSet[str] = frozenset(
+-    {
+-        ACP_BACKEND_KIRO,
+-        ACP_BACKEND_CLAUDE,
+-        ACP_BACKEND_KAS,
+-        ACP_BACKEND_STRANDS,
+-        ACP_BACKEND_CODEX,
+-        ACP_BACKEND_OPENCODE,
+-        ACP_BACKEND_PI,
+-        ACP_BACKEND_GOOSE,
+-        ACP_BACKEND_DEEPSEEK,
+-        ACP_BACKEND_COPILOT,
+-    }
++def _offered_by_distribution(upstream: FrozenSet[str]) -> FrozenSet[str]:
++    """Narrow *upstream* to the harnesses ``_distribution`` offers (all when unset)."""
++    offered = tuple(_distribution.SELECTABLE_ACP_BACKENDS)
++    if not offered:
++        return upstream
++    unknown = sorted(b for b in offered if b not in upstream)
++    if unknown:
++        raise ValueError(f"_distribution.SELECTABLE_ACP_BACKENDS names unservable {unknown}")
++    return frozenset(offered)
++
++
++BASELINE_SELECTABLE_BACKENDS: FrozenSet[str] = _offered_by_distribution(
++    frozenset(
++        {
++            ACP_BACKEND_KIRO,
++            ACP_BACKEND_CLAUDE,
++            ACP_BACKEND_KAS,
++            ACP_BACKEND_STRANDS,
++            ACP_BACKEND_CODEX,
++            ACP_BACKEND_OPENCODE,
++            ACP_BACKEND_PI,
++            ACP_BACKEND_GOOSE,
++            ACP_BACKEND_DEEPSEEK,
++            ACP_BACKEND_COPILOT,
++        }
++    )
+ )
+ 
+ # ── Policy-facing spelling ──
+@@ -633,7 +647,14 @@ POLICY_ID_BY_BACKEND: dict = {
+ #: floor would rest on the same binary while adding a second thing that can be
+ #: absent. The floor has to be the member with the fewest preconditions of its own.
+ #: Revisit if KAS ever ships a binary of its own.
+-GOVERNANCE_FLOOR_BACKEND: str = ACP_BACKEND_KIRO
++#:
++#: A distribution that narrows the offer (``_distribution.SELECTABLE_ACP_BACKENDS``)
++#: names its floor first, because kiro-cli may not be among what it offers.
++GOVERNANCE_FLOOR_BACKEND: str = (
++    _distribution.SELECTABLE_ACP_BACKENDS[0]
++    if _distribution.SELECTABLE_ACP_BACKENDS
++    else ACP_BACKEND_KIRO
++)
+ 
+ #: The floor in an ENTERPRISE build: KAS (RFC ``rfc-crew-enterprise-edition.md``, D6).
+ #:
+@@ -664,7 +685,12 @@ def governance_floor_backend() -> str:
+ 
+ def floor_label() -> str:
+     """A person's name for :func:`governance_floor_backend`, for log lines."""
+-    return "KAS" if governance_floor_backend() == ACP_BACKEND_KAS else "Kiro CLI"
++    labels = {
++        ACP_BACKEND_KAS: "KAS",
++        ACP_BACKEND_KIRO: "Kiro CLI",
++        ACP_BACKEND_CLAUDE: "Claude Code",
++    }
++    return labels.get(governance_floor_backend(), governance_floor_backend())
+ 
+ 
+ # ── Two sets, because policy must be RE-APPLIED, not applied once ──
+diff --git a/test/test_distribution_selectable_backends.py b/test/test_distribution_selectable_backends.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..21ce25842c0df87f06edf51d381ea3c27080d4ed
+--- /dev/null
++++ b/test/test_distribution_selectable_backends.py
+@@ -0,0 +1,39 @@
++"""A distribution may narrow the harnesses it offers (``_distribution.SELECTABLE_ACP_BACKENDS``)."""
++
++from __future__ import annotations
++
++import pytest
++
++from kiro_crew import _distribution
++from kiro_crew.agent_sdk import backends
++
++UPSTREAM = frozenset(
++    {backends.ACP_BACKEND_KIRO, backends.ACP_BACKEND_CLAUDE, backends.ACP_BACKEND_KAS}
++)
++
++
++def test_unset_keeps_every_harness(monkeypatch):
++    monkeypatch.setattr(_distribution, "SELECTABLE_ACP_BACKENDS", ())
++    assert backends._offered_by_distribution(UPSTREAM) == UPSTREAM
++
++
++def test_set_narrows_to_the_offer(monkeypatch):
++    monkeypatch.setattr(_distribution, "SELECTABLE_ACP_BACKENDS", (backends.ACP_BACKEND_CLAUDE,))
++    assert backends._offered_by_distribution(UPSTREAM) == {backends.ACP_BACKEND_CLAUDE}
++
++
++def test_an_offer_the_build_cannot_serve_is_refused(monkeypatch):
++    monkeypatch.setattr(_distribution, "SELECTABLE_ACP_BACKENDS", ("no-such-harness",))
++    with pytest.raises(ValueError, match="no-such-harness"):
++        backends._offered_by_distribution(UPSTREAM)
++
++
++def test_the_floor_is_offered_and_the_default_resolves():
++    assert backends.GOVERNANCE_FLOOR_BACKEND in backends.BASELINE_SELECTABLE_BACKENDS
++    if _distribution.SELECTABLE_ACP_BACKENDS:
++        assert backends.GOVERNANCE_FLOOR_BACKEND == _distribution.SELECTABLE_ACP_BACKENDS[0]
++        assert set(backends.BASELINE_SELECTABLE_BACKENDS) == set(
++            _distribution.SELECTABLE_ACP_BACKENDS
++        )
++    else:
++        assert backends.GOVERNANCE_FLOOR_BACKEND == backends.ACP_BACKEND_KIRO

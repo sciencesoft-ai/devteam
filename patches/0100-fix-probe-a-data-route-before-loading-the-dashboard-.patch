@@ -1,0 +1,114 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Serge A. Salamanka" <ssalamanka@scnsoft.com>
+Date: Sat, 12 Dec 2026 23:57:37 +0300
+Subject: [PATCH] fix: probe a data route before loading the dashboard without
+ a token
+
+After an empty local mint, the desktop shell asked whether the gateway
+requires a token by probing the page origin. The gateway answers `/`
+with the cold-start SPA shell (200) even when a token is required, so
+every such gateway read as "auth disabled": the dashboard loaded bare
+and the mint retry never ran.
+
+A freshly spawned gateway publishes its run/gateway-<port>-<addr>.secret
+sidecars a few milliseconds after /api/status first answers, so the
+first mint can lose that race. With the retry skipped, the window kept
+a cookie from the previous gateway generation, and every API call
+failed with "invalid signature" behind a "Session expired" banner.
+
+Probe /api/status instead: 403 when a token is required (the existing
+own-gateway retry then mints), 200 when auth is off.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+diff --git a/website/electron/gateway-supervisor.js b/website/electron/gateway-supervisor.js
+index c06a52fcbd3c2e07434cb49a09db3418b5ddddd2..9c0ab9ac0562dad5f6e9af3a296b3f3211fee886 100644
+--- a/website/electron/gateway-supervisor.js
++++ b/website/electron/gateway-supervisor.js
+@@ -32,6 +32,7 @@ const {
+ const { isPathFallback } = require("./find-bin");
+ const { classifyAuthBlock, defaultedPort, appImageBundledCliPath } = require("./gateway-auth-hint");
+ const {
++  authProbeUrl,
+   shouldRetryLocalTokenMint,
+   tokenMintRetryDelayMs,
+   TOKEN_MINT_MAX_RETRIES,
+@@ -1275,10 +1276,11 @@ function createGatewaySupervisor({
+           return;
+         }
+ 
+-        // No token may be legitimate when auth is disabled. Probe the dashboard
+-        // origin itself before classifying a 403 and asking where to mint.
++        // No token may be legitimate when auth is disabled. Probe a data route
++        // (authProbeUrl: `/` serves the shell even when a token is required)
++        // before classifying a 403 and asking where to mint.
+         const status = await new Promise((resolve) => {
+-          http.get(targetBackendUrl, (response) => {
++          http.get(authProbeUrl(targetBackendUrl), (response) => {
+             response.resume();
+             resolve(response.statusCode);
+           }).on("error", () => resolve(0));
+diff --git a/website/electron/test/token-acquire.test.js b/website/electron/test/token-acquire.test.js
+index ed3850e05381603577414f1c98cf2e6aa41a7f28..800559ed1645e3580b19683ce37f259471c1de91 100644
+--- a/website/electron/test/token-acquire.test.js
++++ b/website/electron/test/token-acquire.test.js
+@@ -2,6 +2,7 @@ const { describe, it } = require("node:test");
+ const assert = require("node:assert/strict");
+ const {
+   TOKEN_MINT_MAX_RETRIES,
++  authProbeUrl,
+   shouldRetryLocalTokenMint,
+   tokenMintRetryDelayMs,
+ } = require("../token-acquire");
+@@ -45,3 +46,21 @@ describe("tokenMintRetryDelayMs", () => {
+     assert.equal(tokenMintRetryDelayMs(10), 2000); // still capped
+   });
+ });
++
++describe("authProbeUrl", () => {
++  // `/` answers 200 with the SPA shell even when a token is required, so probing
++  // it read every such gateway as "auth disabled" and loaded the dashboard bare
++  // instead of retrying a mint that lost the race with the secret sidecars.
++  it("probes a data route, never the page origin", () => {
++    assert.equal(authProbeUrl("http://localhost:5486"), "http://localhost:5486/api/status");
++    assert.equal(authProbeUrl("http://127.0.0.1:5486/"), "http://127.0.0.1:5486/api/status");
++  });
++
++  it("is what the connect flow probes after an empty mint", () => {
++    const fs = require("node:fs");
++    const path = require("node:path");
++    const source = fs.readFileSync(path.join(__dirname, "..", "gateway-supervisor.js"), "utf8");
++    assert.match(source, /http\.get\(authProbeUrl\(targetBackendUrl\)/);
++    assert.doesNotMatch(source, /http\.get\(targetBackendUrl,/);
++  });
++});
+diff --git a/website/electron/token-acquire.js b/website/electron/token-acquire.js
+index d1e080e48c6146be1a6d4feb7640085d490e4db0..b8b5d5339ff089f7b073c32839079ef61b420dde 100644
+--- a/website/electron/token-acquire.js
++++ b/website/electron/token-acquire.js
+@@ -51,4 +51,24 @@ function tokenMintRetryDelayMs(attempt) {
+   return Math.min(500 * 2 ** attempt, 2000);
+ }
+ 
+-module.exports = { TOKEN_MINT_MAX_RETRIES, shouldRetryLocalTokenMint, tokenMintRetryDelayMs };
++/**
++ * Where to ask "does this gateway require a token at all?" after a mint came
++ * back empty.
++ *
++ * A data route, never the page origin. The gateway serves the SPA shell on `/`
++ * with a 200 even when it requires a token (the cold-start shell that recovers
++ * through the refresh cookie), so probing `/` reads every token-requiring
++ * gateway as "auth disabled". The app then loads the dashboard bare, a mint
++ * that lost the race with the gateway's listener-secret sidecars is never
++ * retried, and a cookie left by an earlier gateway generation fails every call
++ * with "invalid signature". `/api/status` answers 403 when a token is required
++ * and 200 when auth is off.
++ *
++ * @param {string} backendUrl
++ * @returns {string}
++ */
++function authProbeUrl(backendUrl) {
++  return `${String(backendUrl).replace(/\/+$/, "")}/api/status`;
++}
++
++module.exports = { TOKEN_MINT_MAX_RETRIES, authProbeUrl, shouldRetryLocalTokenMint, tokenMintRetryDelayMs };
